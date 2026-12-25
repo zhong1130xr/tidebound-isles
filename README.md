@@ -1,5 +1,9 @@
 # Tidebound Isles ⚓
 
+[![make.fun · best-open-world-game-20261224-0000](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
+[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/zhong1130xr/tidebound-isles/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
+[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/zhong1130xr/tidebound-isles/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000?utm_source=github&utm_medium=readme&utm_campaign=best-open-world-game-20261224-0000)
+
 An original open-world sailing adventure that runs offline in a desktop browser from static files. Built for the make.fun bounty **“Make the best open world game”**.
 
 The Long Night scattered the **12 Dawn Shards** across an archipelago of eight named islands. You are **Pip**, the last tide-courier. Sail the open sea, gather every shard, dodge the storm wisps that hunt you, talk to the islanders, and relight the three shrines — the Shrine of First Light, the Shrine of Embers, and the Shrine of Gulls — before your hull gives out.
