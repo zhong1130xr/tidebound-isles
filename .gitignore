@@ -1,0 +1,6 @@
+out/
+screenshots-extra/
+screenshots-orig/
+.kit/
+.secrets/
+transcripts.tar.gz
