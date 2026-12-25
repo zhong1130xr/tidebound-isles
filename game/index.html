@@ -29,7 +29,7 @@ button:hover{filter:brightness(1.07)}
 <div class="hud" id="quest"><b id="qtitle">Quest</b><div class="small" id="qtext"></div><div class="small" id="qprog"></div></div>
 <div class="hud" id="bars"><div>❤ Hull</div><div class="bar" id="hp"><i></i></div><div style="margin-top:6px">✦ Starlight</div><div class="bar" id="en"><i></i></div></div>
 <div class="hud" id="toast"></div>
-<div class="hud" id="help">WASD / arrows — sail &nbsp;·&nbsp; Shift — dash<br>E — talk / deliver &nbsp;·&nbsp; M — map &nbsp;·&nbsp; R — restart</div>
+<div class="hud" id="help">WASD / arrows — sail &nbsp;·&nbsp; Shift — dash<br>E — talk / deliver &nbsp;·&nbsp; M — map &nbsp;·&nbsp; N — sound &nbsp;·&nbsp; R — restart</div>
 <div id="touch"><div class="stick" id="stick"><div class="knob" id="knob"></div></div><div class="tbtns"><button id="bdash">DASH</button><button id="bact">ACT</button></div></div>
 <div id="overlay"><div class="card"><h2>⚓ Tidebound Isles</h2>
 <p>The Long Night scattered the <b>12 Dawn Shards</b> across the archipelago. You are <b>Pip</b>, the last tide-courier. Sail the open sea, gather every shard, dodge the storm wisps, and relight the three shrines before your hull gives out.</p>
@@ -84,9 +84,28 @@ function scatter(){
 const player={x:420,y:1420,vx:0,vy:0,ang:-Math.PI/2,hp:100,en:100,shards:0,delivered:0};
 let state='menu',time=0,last=0,shake=0,showMap=false,toastT=0,winT=0;
 const keys={};let joy={x:0,y:0},touchDash=false;
-addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key.toLowerCase()==='m')showMap=!showMap;if(e.key.toLowerCase()==='r')reset();if(e.key.toLowerCase()==='e')act();if(['arrowup','arrowdown',' '].includes(e.key.toLowerCase()))e.preventDefault()});
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key.toLowerCase()==='m')showMap=!showMap;if(e.key.toLowerCase()==='r')reset();if(e.key.toLowerCase()==='e')act();if(e.key.toLowerCase()==='n'){muted=!muted;toast(muted?'🔇 Sound off':'🔔 Sound on')}if(['arrowup','arrowdown',' '].includes(e.key.toLowerCase()))e.preventDefault()});
 addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.opacity=1;toastT=3.2}
+// tiny synthesized chimes (no audio files); N toggles mute
+let audioCtx=null,muted=false;
+function chime(notes,gap=0.09){
+ if(muted)return;
+ try{
+  audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state==='suspended')audioCtx.resume();
+  const t0=audioCtx.currentTime;
+  notes.forEach((f,i)=>{
+   const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+   o.type='sine';o.frequency.value=f;
+   g.gain.setValueAtTime(0.0001,t0+i*gap);
+   g.gain.exponentialRampToValueAtTime(0.16,t0+i*gap+0.02);
+   g.gain.exponentialRampToValueAtTime(0.0001,t0+i*gap+0.55);
+   o.connect(g).connect(audioCtx.destination);
+   o.start(t0+i*gap);o.stop(t0+i*gap+0.6);
+  });
+ }catch(e){/* audio unavailable: play on silently */}
+}
 function quest(){
  const lit=shrines.filter(s=>s.lit).length;
  const next=shrines.find(s=>!s.lit);
@@ -106,6 +125,7 @@ function act(){
  for(const s of shrines){
   if(!s.lit&&dist(player,s)<150){
    if(player.shards>=s.need){player.shards-=s.need;player.delivered+=s.need;s.lit=true;player.hp=clamp(player.hp+25,0,100);burst(s.x,s.y,s.color,60);shake=8;
+     chime([523.25,659.25,783.99,1046.5],0.12);
      toast('🔥 '+s.name+' relit! (+25 hull)');
      if(shrines.every(x=>x.lit)){state='won';winT=time;for(let i=0;i<5;i++)burst(player.x+rand(-300,300),player.y+rand(-200,200),['#ffd97a','#9fe8ff','#ffb199','#b8f7d4'][i%4],50)}}
    else toast(`The ${s.name} needs ${s.need} shards — you carry ${player.shards}.`);
@@ -138,7 +158,7 @@ function update(dt){
  if(Math.hypot(player.vx,player.vy)>24)player.ang=Math.atan2(player.vy,player.vx);
  if(Math.random()<.5)ripples.push({x:player.x-Math.cos(player.ang)*26,y:player.y-Math.sin(player.ang)*26,r:6,a:.5});
  ripples=ripples.filter(r=>(r.r+=26*dt)<46&&(r.a-=.35*dt)>0);
- for(const s of shards)if(!s.got&&dist(player,s)<54){s.got=true;player.shards++;burst(s.x,s.y,'#ffd97a',26);toast(`✦ Dawn Shard gathered (${player.shards} carried)`);quest()}
+ for(const s of shards)if(!s.got&&dist(player,s)<54){s.got=true;player.shards++;burst(s.x,s.y,'#ffd97a',26);chime([880,1318.5]);toast(`✦ Dawn Shard gathered (${player.shards} carried)`);quest()}
  for(const w of wisps){
    const d=dist(player,w);
    if(d<520){w.vx+=(player.x-w.x)/d*130*dt;w.vy+=(player.y-w.y)/d*130*dt}
@@ -228,7 +248,7 @@ function draw(){
  const v=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.42,W/2,H/2,Math.max(W,H)*.78);
  v.addColorStop(0,'rgba(0,0,0,0)');v.addColorStop(1,state==='won'?'rgba(255,170,80,.20)':'rgba(2,16,30,.42)');
  ctx.fillStyle=v;ctx.fillRect(0,0,W,H);
- if(showMap||state==='menu')drawMap();
+ if(showMap||state==='menu')drawMap();else if(state==='play')drawMinimap();
  if(state==='won'||state==='lost'){
    ctx.fillStyle='rgba(4,26,42,.55)';ctx.fillRect(0,0,W,H);
    ctx.textAlign='center';ctx.fillStyle='#fff8e7';ctx.font='700 clamp(34px,6vw,64px) Georgia';
@@ -248,6 +268,26 @@ function drawMap(){
  shrines.forEach(s=>{ctx.fillStyle=s.lit?'#ffb84d':'#c8d4de';ctx.font='17px Georgia';ctx.textAlign='center';ctx.fillText(s.lit?'🔥':'🕯',x+s.x*sx,y+s.y*sy+6)});
  ctx.fillStyle='#ff5c4d';ctx.beginPath();ctx.arc(x+player.x*sx,y+player.y*sy,6,0,6.29);ctx.fill();ctx.strokeStyle='#fff';ctx.stroke();
  ctx.fillStyle='#fff8e7';ctx.font='700 20px Georgia';ctx.textAlign='center';ctx.fillText('🗺 Chart of the Tidebound Isles (M to close)',W/2,y-14);
+}
+// always-on minimap: islands, shrines, uncollected shards, wisps and Pip
+function drawMinimap(){
+ const mw=212,mh=mw*WORLD.h/WORLD.w,x=W-mw-16,y=H-mh-86;
+ ctx.save();
+ ctx.fillStyle='rgba(6,38,58,.72)';ctx.strokeStyle='rgba(255,217,122,.75)';ctx.lineWidth=1.5;
+ ctx.beginPath();ctx.roundRect(x,y,mw,mh,12);ctx.fill();ctx.stroke();
+ ctx.beginPath();ctx.roundRect(x,y,mw,mh,12);ctx.clip();
+ const sx=mw/WORLD.w,sy=mh/WORLD.h;
+ islands.forEach(is=>ellipse(x+is.x*sx,y+is.y*sy,is.r*sx,is.r*sy*.72,is.hue));
+ shards.forEach(s=>{if(!s.got){ctx.fillStyle='#ffd94d';ctx.beginPath();ctx.arc(x+s.x*sx,y+s.y*sy,3,0,6.29);ctx.fill()}});
+ wisps.forEach(w=>{ctx.fillStyle='rgba(183,156,255,.9)';ctx.beginPath();ctx.arc(x+w.x*sx,y+w.y*sy,2.6,0,6.29);ctx.fill()});
+ shrines.forEach(s=>{ctx.fillStyle=s.lit?'#ffb84d':'#e8eef4';ctx.font='13px Georgia';ctx.textAlign='center';ctx.fillText(s.lit?'🔥':'🕯',x+s.x*sx,y+s.y*sy+4)});
+ // heading wedge for Pip
+ ctx.save();ctx.translate(x+player.x*sx,y+player.y*sy);ctx.rotate(player.ang);
+ ctx.fillStyle='#ff5c4d';ctx.beginPath();ctx.moveTo(9,0);ctx.lineTo(-5,-5);ctx.lineTo(-5,5);ctx.closePath();ctx.fill();
+ ctx.strokeStyle='#fff';ctx.lineWidth=1.2;ctx.stroke();ctx.restore();
+ ctx.restore();
+ ctx.fillStyle='rgba(255,248,231,.9)';ctx.font='italic 12px Georgia';ctx.textAlign='right';
+ ctx.fillText('minimap · M full chart',x+mw-4,y+mh+15);
 }
 function frame(ts){const dt=Math.min(.05,(ts-last)/1000||0);last=ts;update(dt);draw();requestAnimationFrame(frame)}
 scatter();quest();requestAnimationFrame(frame);
