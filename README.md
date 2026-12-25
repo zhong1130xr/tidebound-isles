@@ -25,10 +25,11 @@ Open `game/index.html` in Chrome (or any modern desktop browser). No network, no
 
 ## What's in the world
 
-- A 3400×2400 open sea with 8 named islands (Port Lumen, Palmrest, Emberfall, Frosthaven, Gullspire, Turtlecove, Mistral Cay, The Tooth), each with houses, palms and pines
-- 3 shrine landmarks, a dotted delivery route, and a full chart (M) showing islands, shards, shrines and your position
-- 4 islanders with hints, 9 roaming storm wisps that chase you, carried shards orbiting your boat
-- Hull / starlight bars, quest tracker, toasts, particles, ripples, screen shake, win and lose states
+- A 3400×2400 open sea with 8 named islands (Port Lumen, Palmrest, Emberfall, Frosthaven, Gullspire, Turtlecove, Mistral Cay, The Tooth) — layered meadows and highlands, harbours with docks and rowboats, two sweeping-beam lighthouses, chimney-smoke cottages, palms, pines, flower meadows, foam-ringed rocks, drifting cloud shadows and gulls
+- Dawn light that grows as shrines relight, sun glints and deep-water patches on the sea, wake trails and dash spray behind your striped-sail boat
+- Pip and 6 costumed islanders (harbour keeper, fisherman, shrine keeper, sea captain, lighthouse keeper, shell merchant) with faces, hats, animated arms and speech bubbles
+- 3 side quests beside the main quest: deliver Marla's parcel to Finn, rescue swimmer Tam and carry him to Captain Brine, collect 8 shells to trade with Pell for hull repairs — tracked in the quest panel and marked on the chart
+- 3 shrine landmarks, a dotted delivery route, minimap plus full chart (M), 9 storm wisps, synthesized chimes (N to mute), polished title and results screens
 
 ## Repository layout
 
