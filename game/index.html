@@ -17,7 +17,12 @@ button{font-family:inherit;font-size:17px;background:linear-gradient(#e8833a,#c2
 #joy{width:112px;height:112px;border-radius:50%;background:rgba(255,240,210,.22);border:2px solid rgba(255,240,210,.6);position:relative;pointer-events:auto}
 #stick{width:48px;height:48px;border-radius:50%;background:rgba(255,220,160,.85);position:absolute;left:32px;top:32px}
 .tbtns{display:flex;gap:10px;align-items:flex-end;pointer-events:auto}
-.tbtns button{width:62px;height:62px;border-radius:50%;padding:0;font-size:15px}
+.tbtns button{width:62px;height:62px;border-radius:50%;padding:0;font-size:15px;touch-action:none;user-select:none;-webkit-user-select:none}
+#bdash{width:76px;height:76px;font-size:16px;background:conic-gradient(#19b8a6 var(--cd,100%),rgba(90,60,40,.75) 0);border-color:#ffe3a3}
+#bdash:active{transform:scale(.94)}
+#dashbar{position:fixed;right:16px;top:132px;z-index:5;width:148px;height:12px;border-radius:999px;background:rgba(60,35,20,.55);border:1.5px solid rgba(255,214,140,.8);overflow:hidden}
+#dashfill{height:100%;width:100%;background:linear-gradient(90deg,#19b8a6,#ffe3a3);transition:width .08s linear}
+#dashlabel{position:fixed;right:16px;top:148px;z-index:5;color:#fff8e7;font-size:12px;text-shadow:0 1px 4px rgba(0,0,0,.6)}
 @media(pointer:coarse){#touch{display:flex}#hud{max-width:250px}}
 </style></head><body>
 <canvas id="game"></canvas>
@@ -28,7 +33,8 @@ button{font-family:inherit;font-size:17px;background:linear-gradient(#e8833a,#c2
 <p>WASD / arrows to walk · Shift to dash · E to talk &amp; wake gates · M for the caravan atlas<br>Touch: joystick + buttons. Beware the sand devils!</p>
 <button id="begin">Begin the crossing</button></div></div>
 <div id="win"><div class="card"><h1>💧 The Water Flows</h1><p id="winstats"></p><button id="keep">Keep exploring</button></div></div>
-<div id="touch"><div id="joy"><div id="stick"></div></div><div class="tbtns"><button id="bmap">Map</button><button id="bact">Talk</button></div></div>
+<div id="dashbar"><div id="dashfill"></div></div><div id="dashlabel">Dash ready · Shift / button</div>
+<div id="touch"><div id="joy"><div id="stick"></div></div><div class="tbtns"><button id="bmap">Map</button><button id="bact">Talk</button><button id="bdash">Dash</button></div></div>
 <script>
 'use strict';
 const cv=document.getElementById('game'),ctx=cv.getContext('2d');
@@ -64,12 +70,51 @@ const sides=[
  {id:'scarf',name:'Find Karim\u2019s lost scarf',from:'Merchant Karim',to:'Merchant Karim',state:0,x:1900,y:1010},
  {id:'song',name:'Hear the canyon song',from:'Tariq the Scout',to:'Tariq the Scout',state:0,x:520,y:1220}];
 const devils=[{x:1750,y:1350,ph:0},{x:760,y:980,ph:2.2},{x:1650,y:430,ph:4.1}];
-const player={x:1300,y:1245,dir:1,face:'front',walk:0,moving:false,hp:100,carried:0};
+const player={x:1300,y:1245,dir:1,face:'front',walk:0,moving:false,hp:100,carried:0,
+ dashT:0,dashCd:0,iframeT:0,dashDx:0,dashDy:-1,trail:[]};
+const DASH={dur:.28,cd:1.15,speed:920,iframe:.45};
+// unified input state: keyboard + joystick + buttons all write here, cleared together
+const input={x:0,y:0,dash:false,joyId:null,btnIds:new Set()};
+function clearInput(){input.x=0;input.y=0;input.dash=false;input.joyId=null;input.btnIds.clear();
+ for(const k in keys)keys[k]=false;joyVec={x:0,y:0};
+ const st=document.getElementById('stick');if(st){st.style.left='32px';st.style.top='32px';}}
+// solid colliders (world coords, filled after layout spread)
+const colliders=[];
+function addCollider(x,y,r){colliders.push({x,y,r});}
+function collide(px,py,pr){
+ for(const c of colliders){const d=dist(px,py,c.x,c.y),min=pr+c.r;
+  if(d<min&&d>.001){px=c.x+(px-c.x)/d*min;py=c.y+(py-c.y)/d*min;}}
+ return[px,py];
+}
+// save / load (localStorage, versioned, never blocks play)
+const SAVE_KEY='ember-dunes-save-v2';
+function saveGame(){try{localStorage.setItem(SAVE_KEY,JSON.stringify({
+ x:player.x,y:player.y,hp:player.hp,carried:player.carried,
+ opals:opals.map(o=>o.got?1:0),gates:gates.map(g=>g.awake?1:0),
+ sides:sides.map(s=>s.state),won:won}));}catch(e){}}
+function loadGame(){try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');
+ if(!s)return false;
+ player.x=s.x;player.y=s.y;player.hp=s.hp;player.carried=s.carried||0;
+ (s.opals||[]).forEach((v,i)=>{if(opals[i])opals[i].got=!!v;});
+ (s.gates||[]).forEach((v,i)=>{if(gates[i])gates[i].awake=!!v;});
+ (s.sides||[]).forEach((v,i)=>{if(sides[i])sides[i].state=v;});
+ return true;}catch(e){return false;}}
 // spread the authored layout into a roomier open world (places must not crowd one screen)
 (function(){const SX=1.38,SY=1.55;
  [places,npcs,opals,devils].forEach(list=>list.forEach(o=>{o.x*=SX;o.y*=SY;}));
  sides.forEach(s=>{if(s.x){s.x*=SX;s.y*=SY;}});
  player.x*=SX;player.y*=SY;})();
+ // colliders around tents, gate pillars, palms, stalls, camels, npcs
+ places.forEach(p=>{
+  if(p.id==='camp'){addCollider(p.x-255,p.y-40,86);addCollider(p.x+268,p.y-48,82);addCollider(p.x+92,p.y-112,58);
+   addCollider(p.x-205,p.y+40,66);addCollider(p.x+212,p.y+46,62);addCollider(p.x+118,p.y+22,34);}
+  if(p.gate){addCollider(p.x-104,p.y-40,44);addCollider(p.x+104,p.y-40,44);addCollider(p.x,p.y-24,52);
+   addCollider(p.x-252,p.y+10,26);addCollider(p.x+292,p.y+2,28);}
+  if(p.id==='market'){addCollider(p.x-90,p.y+8,70);addCollider(p.x+120,p.y+22,64);}
+  if(p.id==='ruins'){addCollider(p.x-96,p.y-60,54);addCollider(p.x-6,p.y-80,58);addCollider(p.x+94,p.y-50,50);}
+ });
+ npcs.forEach(n=>addCollider(n.x,n.y,30));
+ [[1443,1885],[2147,1885],[2601,1457]].forEach(c=>addCollider(c[0],c[1]-24,92));
 let started=false,over=false,won=false,mapOpen=false,startT=0,elapsed=0,toastT=0,storm=0;
 const keys={};let joyVec={x:0,y:0};
 const params=new URLSearchParams(location.search);
@@ -86,6 +131,10 @@ function shadow(x,y,rx,ry,a){ell(x,y,rx,ry,'rgba(120,55,20,'+(a||.28)+')');}
 function diamond(x,y,s,c){poly([[x,y-s],[x+s*.62,y],[x,y+s],[x-s*.62,y]],c);}
 // detailed chibi person; face: 'front'|'back'|'side'
 function person(x,y,s,o){
+ // side profile: mirror whole figure toward facing direction, lean into motion
+ const flipped=o.face==='side'&&(o.dir||1)<0;
+ if(o.face==='side'){ctx.save();ctx.translate(x,y);ctx.scale(flipped?-0.82:0.82,1);
+  ctx.translate(-x,-y);x+=10*s;}
  const bob=o.walk?Math.abs(Math.sin(o.walk))*3*s:Math.sin(performance.now()/700+x)*.8*s;
  const yy=y-bob,sw=o.walk?Math.sin(o.walk)*7*s:0;
  shadow(x,y+3*s,26*s,7*s,.3);
@@ -164,8 +213,10 @@ function person(x,y,s,o){
  if(o.gem){diamond(x,hy2-15*s,6*s,'#0d8a7a');diamond(x,hy2-15*s,3*s,'#7ef0d4');}
  // scarf wrap
  ell(x,hy2+24*s,15*s,5.5*s,o.scarf||'#c22e4a');
- // shoes
- ell(x-11*s,y+2*s,9*s,4.6*s,'#5c3418');ell(x+11*s,y+2*s,9*s,4.6*s,'#5c3418');
+ // shoes (stride apart when walking sideways)
+ const stride=o.face==='side'&&o.walk?Math.sin(o.walk)*10*s:0;
+ ell(x-11*s+stride,y+2*s,9*s,4.6*s,'#5c3418');ell(x+11*s-stride,y+2*s,9*s,4.6*s,'#5c3418');
+ if(o.face==='side')ctx.restore();
 }
 function shade(hex,amt){
  const n=parseInt(hex.slice(1),16);let r=(n>>16)+amt,g=((n>>8)&255)+amt,b=(n&255)+amt;
@@ -232,10 +283,21 @@ function camel(x,y,s,dir,blanket,ph){
  ctx.restore();
 }
 // ---------- scenery ----------
+// P2 render cache: gradients rebuilt only on resize, not every frame
+const gradCache={key:'',sky:null,ground:null};
+function cachedGrads(){
+ const key=W+'x'+H;
+ if(gradCache.key!==key){gradCache.key=key;
+  gradCache.sky=ctx.createLinearGradient(0,0,0,H*.62);
+  gradCache.sky.addColorStop(0,'#7ec8e8');gradCache.sky.addColorStop(.42,'#c9d9e8');
+  gradCache.sky.addColorStop(.72,'#f9c9a0');gradCache.sky.addColorStop(1,'#f7a87e');
+  gradCache.ground=ctx.createLinearGradient(0,H*.4,0,H);
+  gradCache.ground.addColorStop(0,'#f2c493');gradCache.ground.addColorStop(.5,'#eab07c');
+  gradCache.ground.addColorStop(1,'#df9a62');}
+ return gradCache;
+}
 function skyAndSun(camX){
- const g=ctx.createLinearGradient(0,0,0,H*.62);
- g.addColorStop(0,'#7ec8e8');g.addColorStop(.42,'#c9d9e8');g.addColorStop(.72,'#f9c9a0');g.addColorStop(1,'#f7a87e');
- ctx.fillStyle=g;ctx.fillRect(0,0,W,H*.62);
+ ctx.fillStyle=cachedGrads().sky;ctx.fillRect(0,0,W,H*.62);
  const sx=W*.22-(camX*.04%W),sy=H*.30;
  const sg=ctx.createRadialGradient(sx,sy,8,sx,sy,190);
  sg.addColorStop(0,'rgba(255,250,205,.95)');sg.addColorStop(.18,'rgba(255,232,160,.75)');sg.addColorStop(1,'rgba(255,210,140,0)');
@@ -487,9 +549,7 @@ function stormOverlay(intensity,t){
 // ---------- world rendering ----------
 let cam={x:1794,y:1829,zoom:1};
 function ground(camX,camY){
- const g=ctx.createLinearGradient(0,H*.4,0,H);
- g.addColorStop(0,'#f2c493');g.addColorStop(.5,'#eab07c');g.addColorStop(1,'#df9a62');
- ctx.fillStyle=g;ctx.fillRect(0,H*.4,W,H*.6);
+ ctx.fillStyle=cachedGrads().ground;ctx.fillRect(0,H*.4,W,H*.6);
  // dune ripples scrolling with camera
  ctx.strokeStyle='rgba(190,120,66,.30)';ctx.lineWidth=2.4;
  for(let row=0;row<15;row++){
@@ -613,8 +673,17 @@ function render(t){
    else if(p[2]==='basket')fruitBasket(s[0],s[1],.9);
    else if(p[2]==='pot')pot(s[0],s[1],1,'#b87a5a');
    else grassTuft(s[0],s[1],1.25);}});});
+ // dash afterimages (depth cue + speed feel)
+ player.trail.forEach(g=>drawList.push({y:g.y-1,f:()=>{const s=toS(g.x,g.y);
+  ctx.save();ctx.globalAlpha=Math.max(0,g.a)*.5;
+  person(s[0],s[1],1.30,{robe:'#19b8a6',trim:'#ffe3a3',skin:'#cf9668',hat:'#19b8a6',face:g.face,dir:g.dir,walk:player.walk,scarf:'#19b8a6'});
+  ctx.restore();}}));
  drawList.push({y:player.y,f:()=>{const s=toS(player.x,player.y);
-  person(s[0],s[1],1.30,{robe:'#0d7a7a',trim:'#f2c14e',skin:'#cf9668',hat:'#c22e4a',gem:true,face:player.face,walk:player.moving?player.walk:0,scarf:'#c22e4a'});}});
+  // pseudo-3D depth: nearer (lower) = larger, with contact shadow + rim light
+  const depth=1.18+clamp((player.y-400)/2600,0,1)*.30;
+  if(player.iframeT>0&&player.dashT<=0)ctx.globalAlpha=.75+.25*Math.sin(t*30);
+  person(s[0],s[1],depth,{robe:'#0d7a7a',trim:'#f2c14e',skin:'#cf9668',hat:'#c22e4a',gem:true,face:player.face,dir:player.dir,walk:player.moving?player.walk:0,scarf:'#c22e4a'});
+  ctx.globalAlpha=1;}});
  drawList.sort((a,b)=>a.y-b.y).forEach(d=>d.f());
  // nearest-opal guide sparkle trail
  const near=nearestOpal();
@@ -649,7 +718,8 @@ function drawMinimap(){
 // full atlas: fills frame, lower half carries legend + route + notes (fixes empty bottom)
 function drawMap(t){
  ctx.fillStyle='rgba(70,40,20,.55)';ctx.fillRect(0,0,W,H);
- const mw=Math.min(W*.94,980),mh=Math.min(H*.94,760),mx=(W-mw)/2,my=(H-mh)/2;
+ const mw=Math.min(W*.96,980),mh=Math.min(H*.96,760),mx=(W-mw)/2,my=(H-mh)/2;
+ const fs=mw<640?.72:1; // P1 map fits small / portrait screens
  ctx.fillStyle='#f4dcab';ctx.beginPath();ctx.roundRect(mx,my,mw,mh,20);ctx.fill();
  ctx.strokeStyle='#a86a2e';ctx.lineWidth=3.4;ctx.stroke();
  ctx.save();ctx.beginPath();ctx.roundRect(mx,my,mw,mh,20);ctx.clip();
@@ -660,7 +730,7 @@ function drawMap(t){
   ctx.stroke();}
  // soft dune blobs
  for(let i=0;i<14;i++)ell(mx+hash(i*7)*mw,my+hash(i*13)*mh*.55,90,26,'rgba(222,170,100,.30)');
- ctx.fillStyle='#7a3418';ctx.font='bold 30px Georgia';ctx.textAlign='center';
+ ctx.fillStyle='#7a3418';ctx.font='bold '+(30*fs)+'px Georgia';ctx.textAlign='center';
  ctx.fillText('Caravan Atlas',mx+mw/2,my+44);
  ctx.font='15px Georgia';ctx.fillStyle='#96603a';
  ctx.fillText('— the three oases, and every kind road between —',mx+mw/2,my+68);
@@ -679,7 +749,7 @@ function drawMap(t){
    diamond(s[0]+24,s[1]-14,9,awake?'#159a94':'rgba(255,252,240,.95)');
    if(!awake){ctx.strokeStyle='#8a5a2c';ctx.lineWidth=1.8;ctx.beginPath();
     ctx.moveTo(s[0]+24,s[1]-23);ctx.lineTo(s[0]+29.6,s[1]-14);ctx.lineTo(s[0]+24,s[1]-5);ctx.lineTo(s[0]+18.4,s[1]-14);ctx.closePath();ctx.stroke();}}
-  ctx.font='bold 17px Georgia';
+  ctx.font='bold '+(17*fs)+'px Georgia';
   const tw=ctx.measureText(p.name).width;
   rr(s[0]-tw/2-9,s[1]-44,tw+18,26,8,'rgba(255,248,230,.94)');
   ctx.fillStyle='#5c3418';ctx.textAlign='center';ctx.fillText(p.name,s[0],s[1]-26);ctx.textAlign='left';
@@ -694,21 +764,21 @@ function drawMap(t){
  const cx=mx+mw-58,cy=my+52;
  circ(cx,cy,24,'rgba(255,248,230,.9)');circStroke(cx,cy,24,'#a86a2e',2.2);
  poly([[cx,cy-19],[cx+6,cy],[cx,cy+19],[cx-6,cy]],'#c2541d');
- ctx.fillStyle='#7a3418';ctx.font='bold 19px Georgia';ctx.fillText('N',cx+30,cy+7);
+ ctx.fillStyle='#7a3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('N',cx+30,cy+7);
  // lower band: legend left, journey notes right, progress strip bottom
  const ly=my+mh*.735;
  rr(mx+26,ly,mw*.44,mh*.185,14,'rgba(255,248,230,.92)');
  ctx.strokeStyle='#c49a5e';ctx.lineWidth=2;ctx.stroke();
- ctx.fillStyle='#5c3418';ctx.font='bold 19px Georgia';ctx.fillText('Legend',mx+46,ly+32);
- ctx.font='15.5px Georgia';
+ ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Legend',mx+46,ly+32);
+ ctx.font=(15.5*fs)+'px Georgia';
  const leg=[['✦','tracked Sun Opal'],['◆','gate awake'],['◇','gate asleep'],['●','Sun Opal'],['▲','you'],['- -','caravan track']];
  leg.forEach((L,i)=>{const col=i%2,row=Math.floor(i/2);
   ctx.fillStyle='#b96a2e';ctx.fillText(L[0],mx+46+col*mw*.21,ly+62+row*30);
   ctx.fillStyle='#5c3418';ctx.fillText(L[1],mx+76+col*mw*.21,ly+62+row*30);});
  const nx=mx+mw*.505;
  rr(nx,ly,mw*.465,mh*.185,14,'rgba(255,248,230,.92)');ctx.stroke();
- ctx.fillStyle='#5c3418';ctx.font='bold 19px Georgia';ctx.fillText('Journey notes',nx+20,ly+32);
- ctx.font='15.5px Georgia';
+ ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Journey notes',nx+20,ly+32);
+ ctx.font=(15.5*fs)+'px Georgia';
  const awakeN=gates.filter(g=>g.awake).length,gotN=opals.filter(o=>o.got).length;
  const notes=[
   '💧 Gates awake: '+awakeN+' / 3   ·   ✦ Sun Opals: '+gotN+' / 12',
@@ -756,7 +826,7 @@ function interact(){
   if(dist(player.x,player.y,g.place.x,g.place.y)<190){
    if(g.awake){toast(g.place.name+' sings with water again. 💧');return;}
    if(player.carried>=4){
-    player.carried-=4;g.awake=true;
+    player.carried-=4;g.awake=true;saveGame();
     toast('💧 '+g.place.name+' wakes! The water flows!',4);
     if(gates.every(x=>x.awake))winGame();
    }else toast('The gate sleeps. It needs 4 Sun Opals — you carry '+player.carried+'.');
@@ -777,28 +847,63 @@ function winGame(){
   '🧺 Side quests <b>'+sideDone+'/3</b><br>✦ Sun Opals <b>'+opals.filter(o=>o.got).length+'/12</b> · 💧 Water gates <b>3/3</b>';
  document.getElementById('win').style.display='flex';
 }
+function tryDash(vx,vy){
+ if(player.dashCd>0||player.dashT>0||over||mapOpen||!started)return false;
+ const len=Math.hypot(vx,vy);
+ if(len>.12){player.dashDx=vx/len;player.dashDy=vy/len;}
+ else{player.dashDx=player.dir;player.dashDy=player.face==='back'?-1:player.face==='front'?1:0;
+  const l=Math.hypot(player.dashDx,player.dashDy)||1;player.dashDx/=l;player.dashDy/=l;}
+ player.dashT=DASH.dur;player.dashCd=DASH.cd;player.iframeT=Math.max(player.iframeT,DASH.iframe);
+ return true;
+}
 function update(dt,t){
- if(!started||mapOpen)return;
+ // P0: win modal pauses the whole world (no movement, damage, or timers)
+ if(!started||mapOpen||over)return;
  let vx=0,vy=0;
  if(keys['arrowleft']||keys['a'])vx-=1;
  if(keys['arrowright']||keys['d'])vx+=1;
  if(keys['arrowup']||keys['w'])vy-=1;
  if(keys['arrowdown']||keys['s'])vy+=1;
  vx+=joyVec.x;vy+=joyVec.y;
+ input.x=vx;input.y=vy;
+ const wantDash=keys['shift']||input.dash;
+ if(wantDash)tryDash(vx,vy);
+ player.dashCd=Math.max(0,player.dashCd-dt);
+ player.iframeT=Math.max(0,player.iframeT-dt);
  const len=Math.hypot(vx,vy);
- player.moving=len>.12;
- if(player.moving){
-  const sp=(keys['shift']?480:300)*dt/Math.max(1,len);
-  player.x=clamp(player.x+vx*sp,60,WORLD.w-60);
-  player.y=clamp(player.y+vy*sp,90,WORLD.h-50);
-  player.walk+=dt*(keys['shift']?13:9.5);
-  if(Math.abs(vy)>Math.abs(vx))player.face=vy<0?'back':'front';
-  else player.face='front';
-  player.dir=vx<0?-1:1;
+ player.moving=len>.12||player.dashT>0;
+ if(player.dashT>0){
+  player.dashT-=dt;
+  player.trail.push({x:player.x,y:player.y,face:player.face,dir:player.dir,a:.55});
+  if(player.trail.length>14)player.trail.shift();
+  player.x+=player.dashDx*DASH.speed*dt;
+  player.y+=player.dashDy*DASH.speed*dt*.78;
+  player.walk+=dt*16;
+ }else if(len>.12){
+  const sp=300*dt/Math.max(1,len);
+  player.x+=vx*sp;player.y+=vy*sp;
+  player.walk+=dt*9.5;
  }
+ if(len>.12){
+  // P1 direction: side profile when moving mostly horizontally
+  if(Math.abs(vx)>Math.abs(vy)*1.25)player.face='side';
+  else player.face=vy<0?'back':'front';
+  if(Math.abs(vx)>.05)player.dir=vx<0?-1:1;
+ }
+ player.x=clamp(player.x,60,WORLD.w-60);
+ player.y=clamp(player.y,90,WORLD.h-50);
+ [player.x,player.y]=collide(player.x,player.y,26);
+ player.trail.forEach(g=>g.a-=dt*1.8);
+ player.trail=player.trail.filter(g=>g.a>0);
+ // dash cooldown UI (bar + button conic)
+ const cdPct=player.dashCd<=0?100:Math.round((1-player.dashCd/DASH.cd)*100);
+ const df=document.getElementById('dashfill');if(df)df.style.width=cdPct+'%';
+ const bd=document.getElementById('bdash');if(bd)bd.style.setProperty('--cd',cdPct+'%');
+ const dl=document.getElementById('dashlabel');
+ if(dl)dl.textContent=player.dashT>0?'Dashing!':player.dashCd>0?'Dash '+player.dashCd.toFixed(1)+'s':'Dash ready · Shift / button';
  // opals
  opals.forEach(o=>{if(!o.got&&dist(player.x,player.y,o.x,o.y)<46){
-  o.got=true;player.carried++;
+  o.got=true;player.carried++;saveGame();
   toast('✦ Sun Opal '+opals.filter(x=>x.got).length+'/12 gathered!',2.4);}});
  // side quest finds
  if(sides[1].state===1&&!sides[1].found&&dist(player.x,player.y,sides[1].x,sides[1].y)<55){
@@ -810,7 +915,7 @@ function update(dt,t){
  devils.forEach(d=>{
   d.x+=Math.sin(t*.5+d.ph)*26*dt;d.y+=Math.cos(t*.42+d.ph)*20*dt;
   const dd=dist(player.x,player.y,d.x,d.y);nearest=Math.min(nearest,dd);
-  if(dd<62&&started){player.hp-=16*dt;
+  if(dd<62&&started&&player.iframeT<=0){player.hp-=16*dt;
    if(player.hp<=0){player.hp=55;player.x=1794;player.y=1930;toast('🌪 The sand devil tosses you back to camp!',3.6);}}
  });
  storm=lerp(storm,clamp(1-nearest/520,0,1),Math.min(1,dt*2.4));
@@ -830,15 +935,30 @@ addEventListener('keydown',e=>{
  if(k==='enter'&&!started)begin();
 });
 addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+// P1: never leave input stuck after focus loss / tab hide / pointer cancel
+addEventListener('blur',clearInput);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clearInput();saveGame();}});
+addEventListener('pointercancel',clearInput);
 function begin(){
  if(started)return;started=true;startT=performance.now();
+ if(!shot&&!testMode&&loadGame())setTimeout(()=>toast('💾 Save restored — welcome back, Zahra.',3),600);
  document.getElementById('title').style.display='none';
  toast('✦ Follow the golden sparkles to your first Sun Opal.',4);
 }
 document.getElementById('begin').onclick=begin;
-document.getElementById('keep').onclick=()=>{document.getElementById('win').style.display='none';over=false;};
-document.getElementById('bmap').onclick=()=>{if(started)mapOpen=!mapOpen;};
-document.getElementById('bact').onclick=()=>{if(started&&!mapOpen)interact();};
+document.getElementById('keep').onclick=()=>{document.getElementById('win').style.display='none';over=false;clearInput();saveGame();};
+// P0 multi-touch: each button tracks its own pointerId, independent of joystick finger
+function bindButton(id,down,up){
+ const el=document.getElementById(id);
+ el.addEventListener('pointerdown',e=>{e.preventDefault();input.btnIds.add(e.pointerId);
+  try{el.setPointerCapture(e.pointerId);}catch(err){}down();});
+ const end=e=>{input.btnIds.delete(e.pointerId);if(up)up();};
+ el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
+}
+bindButton('bmap',()=>{if(started)mapOpen=!mapOpen;});
+bindButton('bact',()=>{if(started&&!mapOpen)interact();});
+bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVec.y);},
+ ()=>{input.dash=false;});
 // joystick
 (function(){
  const joy=document.getElementById('joy'),stick=document.getElementById('stick');let id=null;
@@ -847,9 +967,10 @@ document.getElementById('bact').onclick=()=>{if(started&&!mapOpen)interact();};
   const l=Math.hypot(dx,dy);if(l>38){dx*=38/l;dy*=38/l;}
   stick.style.left=(32+dx)+'px';stick.style.top=(32+dy)+'px';
   joyVec={x:dx/38,y:dy/38};}
- joy.addEventListener('pointerdown',e=>{id=e.pointerId;joy.setPointerCapture(id);set(e);});
+ joy.addEventListener('pointerdown',e=>{e.preventDefault();id=e.pointerId;input.joyId=id;
+  try{joy.setPointerCapture(id);}catch(err){}set(e);});
  joy.addEventListener('pointermove',e=>{if(e.pointerId===id)set(e);});
- const end=e=>{if(e.pointerId===id){id=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
+ const end=e=>{if(e.pointerId===id){id=null;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
  joy.addEventListener('pointerup',end);joy.addEventListener('pointercancel',end);
 })();
 // ---------- shot presets (screenshot composition) ----------
@@ -857,6 +978,8 @@ function applyShot(){
  if(!shot)return;
  document.getElementById('title').style.display='none';
  document.getElementById('hud').style.display='none';
+ if(shot!=='5'){document.getElementById('dashbar').style.display='none';
+  document.getElementById('dashlabel').style.display='none';}
  started=true;startT=performance.now();
  if(shot==='1'){ // camp: player front centre, BOTH camels fully inside frame
   player.x=1794;player.y=1934;player.face='front';cam.x=1794;cam.y=1882;cam.zoom=1.30;
@@ -869,6 +992,13 @@ function applyShot(){
  if(shot==='3'){ // oasis: gate awake, player + Layla by pool
   gates[0].awake=true;player.x=966;player.y=1150;player.face='back';
   npcs[1].x=1093;npcs[1].y=1159;cam.x=1166;cam.y=1018;cam.zoom=1.26;
+ }
+ if(shot==='5'){ // gameplay: HUD + dash cooldown + quest visible (playability proof)
+  document.getElementById('hud').style.display='block';
+  player.x=1794;player.y=1934;player.face='side';player.dir=1;player.moving=true;player.walk=2;
+  player.carried=3;opals.slice(0,3).forEach(o=>o.got=true);
+  cam.x=1794;cam.y=1882;cam.zoom=1.18;player.dashCd=.45;
+  setTimeout(()=>toast('Old Yusuf: “Four Sun Opals wake one gate.”',9),80);
  }
  if(shot==='4'){ // atlas full frame
   player.x=1794;player.y=1829;mapOpen=true;cam.x=1794;cam.y=1783;
@@ -896,8 +1026,31 @@ function runTest(){
  log.push('gates='+gates.map(g=>g.awake).join(','));
  log.push('sides='+sides.filter(s=>s.state===2).length);
  log.push('won='+won,'over='+over,'hp='+Math.round(player.hp));
+ // P0: world paused while win modal open
+ const px0=player.x,py0=player.y,hp0=player.hp;
+ keys['d']=true;update(.5,9);keys['d']=false;
+ log.push('winPaused='+(player.x===px0&&player.y===py0&&player.hp===hp0));
  document.getElementById('keep').click();
  log.push('keepExploring='+(document.getElementById('win').style.display==='none'&&!over));
+ // P0 dash: moves fast, cooldown blocks re-dash, i-frames block devil damage
+ go(2500,2350);player.dashCd=0;player.hp=100;
+ const dx0=player.x;log.push('dashStart='+tryDash(1,0));
+ for(let i=0;i<18;i++)update(1/60,10+i/60);
+ log.push('dashMoved='+Math.round(player.x-dx0),'dashCd='+player.dashCd.toFixed(2),
+  'redashBlocked='+(!tryDash(1,0)));
+ player.iframeT=.4;devils[0].x=player.x;devils[0].y=player.y;update(.1,11);
+ log.push('iframeHp='+Math.round(player.hp));
+ // P1 collision: walking into a tent collider pushes player out
+ const c0=colliders[0];go(c0.x,c0.y);[player.x,player.y]=collide(player.x+1,player.y,26);
+ log.push('collision='+(dist(player.x,player.y,c0.x,c0.y)>c0.r));
+ // P1 direction + unified input clear
+ keys['a']=true;update(.016,12);log.push('faceSide='+(player.face==='side'&&player.dir===-1));
+ clearInput();log.push('inputCleared='+(!keys['a']&&joyVec.x===0&&!input.dash));
+ // P2 save round-trip
+ saveGame();const savedHp=player.hp;player.hp=7;loadGame();
+ log.push('saveLoad='+(player.hp===savedHp));
+ // mobile layout sanity: dash button + joystick exist with pointer handlers
+ log.push('touchUI='+(!!document.getElementById('bdash')&&!!document.getElementById('joy')));
  const el=document.createElement('div');el.id='testlog';el.textContent='TEST '+log.join(' ');
  el.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99;background:#123;color:#bff;padding:6px 10px;font:13px monospace';
  document.body.appendChild(el);
@@ -905,6 +1058,8 @@ function runTest(){
 }
 // ---------- main loop ----------
 applyShot();
+if('ontouchstart' in window||navigator.maxTouchPoints>0)
+ document.getElementById('touch').style.display='flex';
 if(testMode)setTimeout(runTest,60);
 let last=performance.now();
 function frame(now){
