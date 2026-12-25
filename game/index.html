@@ -13,9 +13,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#f7b98a;font-family:Ge
 .card p{color:#5c3a20;line-height:1.6;font-size:15px}
 button{font-family:inherit;font-size:17px;background:linear-gradient(#e8833a,#c2541d);color:#fff8e7;border:2px solid #8a3a10;border-radius:999px;padding:11px 28px;cursor:pointer;box-shadow:0 6px 16px rgba(120,40,0,.4)}
 #win{position:fixed;inset:0;z-index:10;display:none;align-items:center;justify-content:center;background:rgba(40,60,60,.45)}
-#touch{position:fixed;left:0;right:0;bottom:0;z-index:7;display:none;justify-content:space-between;padding:0 18px 18px;pointer-events:none}
-#joy{width:112px;height:112px;border-radius:50%;background:rgba(255,240,210,.22);border:2px solid rgba(255,240,210,.6);position:relative;pointer-events:auto}
-#stick{width:48px;height:48px;border-radius:50%;background:rgba(255,220,160,.85);position:absolute;left:32px;top:32px}
+#touch{position:fixed;left:0;right:0;bottom:0;z-index:7;display:none;justify-content:space-between;padding:0 18px 18px;pointer-events:none;touch-action:none}
+#joy{width:112px;height:112px;border-radius:50%;background:rgba(255,240,210,.22);border:2px solid rgba(255,240,210,.6);position:relative;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#stick{width:48px;height:48px;border-radius:50%;background:rgba(255,220,160,.85);position:absolute;left:32px;top:32px;touch-action:none;pointer-events:none}
 .tbtns{display:flex;gap:10px;align-items:flex-end;pointer-events:auto}
 .tbtns button{width:62px;height:62px;border-radius:50%;padding:0;font-size:15px;touch-action:none;user-select:none;-webkit-user-select:none}
 #bdash{width:76px;height:76px;font-size:16px;background:conic-gradient(#19b8a6 var(--cd,100%),rgba(90,60,40,.75) 0);border-color:#ffe3a3}
@@ -88,16 +88,26 @@ function collide(px,py,pr){
 }
 // save / load (localStorage, versioned, never blocks play)
 const SAVE_KEY='ember-dunes-save-v2';
-function saveGame(){try{localStorage.setItem(SAVE_KEY,JSON.stringify({
+// P0: screenshot presets (?shot=) and self-test (?test=1) must never overwrite
+// the player's real save. Only an explicit test key may be written in test mode.
+function saveGame(key){
+ if(!key&&(typeof shot!=='undefined'&&shot||typeof testMode!=='undefined'&&testMode))return false;
+ try{localStorage.setItem(key||SAVE_KEY,JSON.stringify({
  x:player.x,y:player.y,hp:player.hp,carried:player.carried,
  opals:opals.map(o=>o.got?1:0),gates:gates.map(g=>g.awake?1:0),
- sides:sides.map(s=>s.state),won:won}));}catch(e){}}
-function loadGame(){try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');
+ sides:sides.map(s=>({state:s.state,found:!!s.found})),
+ won:won,elapsed:elapsed}));return true;}catch(e){return false;}}
+function loadGame(key){try{const s=JSON.parse(localStorage.getItem(key||SAVE_KEY)||'null');
  if(!s)return false;
  player.x=s.x;player.y=s.y;player.hp=s.hp;player.carried=s.carried||0;
  (s.opals||[]).forEach((v,i)=>{if(opals[i])opals[i].got=!!v;});
  (s.gates||[]).forEach((v,i)=>{if(gates[i])gates[i].awake=!!v;});
- (s.sides||[]).forEach((v,i)=>{if(sides[i])sides[i].state=v;});
+ (s.sides||[]).forEach((v,i)=>{if(!sides[i])return;
+  if(typeof v==='number'){sides[i].state=v;sides[i].found=false;}
+  else{sides[i].state=v.state||0;sides[i].found=!!v.found;}});
+ // P0: restore cleared state fully; over stays false so a restored
+ // finished game resumes in keep-exploring, not behind a hidden modal.
+ won=!!s.won;elapsed=s.elapsed||0;over=false;
  return true;}catch(e){return false;}}
 // spread the authored layout into a roomier open world (places must not crowd one screen)
 (function(){const SX=1.38,SY=1.55;
@@ -811,9 +821,9 @@ function hud(){
 }
 function talkTo(n){
  for(const s of sides){
-  if(s.state===0&&s.from===n.name){s.state=1;toast('🧺 Quest: '+s.name,4);return true;}
-  if(s.state===1&&s.to===n.name&&s.id==='dates'){s.state=2;player.hp=100;toast('🧺 Dates delivered! Layla shares cool water. ❤ restored.',4);return true;}
-  if(s.state===1&&s.to===n.name&&s.id!=='dates'&&s.found){s.state=2;player.hp=100;toast('🧺 Quest complete: '+s.name+' ❤ restored.',4);return true;}
+  if(s.state===0&&s.from===n.name){s.state=1;saveGame();toast('🧺 Quest: '+s.name,4);return true;}
+  if(s.state===1&&s.to===n.name&&s.id==='dates'){s.state=2;player.hp=100;saveGame();toast('🧺 Dates delivered! Layla shares cool water. ❤ restored.',4);return true;}
+  if(s.state===1&&s.to===n.name&&s.id!=='dates'&&s.found){s.state=2;player.hp=100;saveGame();toast('🧺 Quest complete: '+s.name+' ❤ restored.',4);return true;}
  }
  toast(n.name+': “'+n.lines[Math.floor(Math.random()*n.lines.length)]+'”',4.2);
  return true;
@@ -846,6 +856,7 @@ function winGame(){
   '⏱ Clear time <b>'+Math.floor(elapsed/60)+':'+String(Math.floor(elapsed%60)).padStart(2,'0')+'</b> · '+
   '🧺 Side quests <b>'+sideDone+'/3</b><br>✦ Sun Opals <b>'+opals.filter(o=>o.got).length+'/12</b> · 💧 Water gates <b>3/3</b>';
  document.getElementById('win').style.display='flex';
+ saveGame(); // persist won+elapsed so reload restores cleared state
 }
 function tryDash(vx,vy){
  if(player.dashCd>0||player.dashT>0||over||mapOpen||!started)return false;
@@ -907,9 +918,9 @@ function update(dt,t){
   toast('✦ Sun Opal '+opals.filter(x=>x.got).length+'/12 gathered!',2.4);}});
  // side quest finds
  if(sides[1].state===1&&!sides[1].found&&dist(player.x,player.y,sides[1].x,sides[1].y)<55){
-  sides[1].found=true;toast('🧣 Found Karim\u2019s scarf! Take it back to the Spice Market.',4);}
+  sides[1].found=true;saveGame();toast('🧣 Found Karim\u2019s scarf! Take it back to the Spice Market.',4);}
  if(sides[2].state===1&&!sides[2].found&&dist(player.x,player.y,sides[2].x,sides[2].y)<130){
-  sides[2].found=true;toast('🎵 The crystals sing… tell Tariq what you heard.',4);}
+  sides[2].found=true;saveGame();toast('🎵 The crystals sing… tell Tariq what you heard.',4);}
  // sand devils wander + damage; storm intensity by proximity
  let nearest=1e9;
  devils.forEach(d=>{
@@ -930,8 +941,11 @@ function update(dt,t){
 addEventListener('keydown',e=>{
  const k=e.key.toLowerCase();keys[k]=true;
  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();
- if(k==='m'&&started)mapOpen=!mapOpen;
- if(k==='e'&&started&&!mapOpen)interact();
+ // P0: holding a key must not retrigger toggles/actions (keydown auto-repeat),
+ // and the win modal (over) swallows map/interact input until Keep exploring.
+ if(e.repeat)return;
+ if(k==='m'&&started&&!over)mapOpen=!mapOpen;
+ if(k==='e'&&started&&!mapOpen&&!over)interact();
  if(k==='enter'&&!started)begin();
 });
 addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
@@ -955,8 +969,8 @@ function bindButton(id,down,up){
  const end=e=>{input.btnIds.delete(e.pointerId);if(up)up();};
  el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
 }
-bindButton('bmap',()=>{if(started)mapOpen=!mapOpen;});
-bindButton('bact',()=>{if(started&&!mapOpen)interact();});
+bindButton('bmap',()=>{if(started&&!over)mapOpen=!mapOpen;});
+bindButton('bact',()=>{if(started&&!mapOpen&&!over)interact();});
 bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVec.y);},
  ()=>{input.dash=false;});
 // joystick
@@ -969,7 +983,10 @@ bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVe
   joyVec={x:dx/38,y:dy/38};}
  joy.addEventListener('pointerdown',e=>{e.preventDefault();id=e.pointerId;input.joyId=id;
   try{joy.setPointerCapture(id);}catch(err){}set(e);});
- joy.addEventListener('pointermove',e=>{if(e.pointerId===id)set(e);});
+ joy.addEventListener('pointermove',e=>{if(e.pointerId===id){e.preventDefault();set(e);}});
+ // belt-and-braces for older mobile browsers: stop scroll/zoom stealing the drag
+ joy.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+ joy.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
  const end=e=>{if(e.pointerId===id){id=null;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
  joy.addEventListener('pointerup',end);joy.addEventListener('pointercancel',end);
 })();
@@ -1007,6 +1024,7 @@ function applyShot(){
 }
 // ---------- self test: full clear through real logic ----------
 function runTest(){
+ try{runTest.realSaveBefore=localStorage.getItem(SAVE_KEY);}catch(e){runTest.realSaveBefore=null;}
  begin();
  const log=[];
  // side quests via real interact()
@@ -1046,11 +1064,28 @@ function runTest(){
  // P1 direction + unified input clear
  keys['a']=true;update(.016,12);log.push('faceSide='+(player.face==='side'&&player.dir===-1));
  clearInput();log.push('inputCleared='+(!keys['a']&&joyVec.x===0&&!input.dash));
- // P2 save round-trip
- saveGame();const savedHp=player.hp;player.hp=7;loadGame();
- log.push('saveLoad='+(player.hp===savedHp));
+ // P0/P2 save round-trip on an isolated test key: the real player save
+ // (SAVE_KEY) must be byte-identical before and after the whole self-test.
+ const realSaveBefore=runTest.realSaveBefore;
+ const TEST_KEY=SAVE_KEY+'-test';
+ saveGame(TEST_KEY);const savedHp=player.hp;player.hp=7;
+ sides[1].found=false;won=false;loadGame(TEST_KEY);
+ log.push('saveLoad='+(player.hp===savedHp),
+  'foundRestored='+(sides[1].found===true&&sides[2].found===true),
+  'wonRestored='+(won===true&&over===false),
+  'realSaveUntouched='+(localStorage.getItem(SAVE_KEY)===realSaveBefore));
+ try{localStorage.removeItem(TEST_KEY);}catch(e){}
+ // P0 long-press M: auto-repeat keydowns toggle the atlas only once
+ mapOpen=false;
+ for(let i=0;i<5;i++)dispatchEvent(new KeyboardEvent('keydown',{key:'m',repeat:i>0}));
+ log.push('mRepeatOnce='+(mapOpen===true));
+ dispatchEvent(new KeyboardEvent('keydown',{key:'m'}));
+ log.push('mToggleBack='+(mapOpen===false));
+ // P0 joystick drag cannot be stolen by browser scrolling
+ const joyEl=document.getElementById('joy');
+ log.push('joyTouchAction='+(getComputedStyle(joyEl).touchAction==='none'));
  // mobile layout sanity: dash button + joystick exist with pointer handlers
- log.push('touchUI='+(!!document.getElementById('bdash')&&!!document.getElementById('joy')));
+ log.push('touchUI='+(!!document.getElementById('bdash')&&!!joyEl));
  const el=document.createElement('div');el.id='testlog';el.textContent='TEST '+log.join(' ');
  el.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99;background:#123;color:#bff;padding:6px 10px;font:13px monospace';
  document.body.appendChild(el);
