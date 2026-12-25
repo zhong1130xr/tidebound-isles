@@ -1,13 +1,13 @@
-# Submission draft — Tidebound Isles
+# Submission draft — Ember Dunes
 
-**Title:** Tidebound Isles — deliver the dawn, one island at a time
+**Title:** Ember Dunes — Caravan of the Three Oases
 
-**One-liner:** An original open-world sailing adventure in a single HTML file: gather the 12 scattered Dawn Shards across eight named islands, outrun the storm wisps, and relight the three shrines before your hull gives out.
+**One-liner:** An original 3D open-world desert adventure in a single HTML file: cross rolling dunes between three oases, gather the 12 scattered Sun Opals, wake the three ancient water-gates, and outrun the sand devils.
 
-**What you do:** You are Pip, the last tide-courier, in a striped-sail boat with a fluttering pennant and stern lantern. Sail a 3400×2400 open sea between eight hand-painted islands — harbours, docks, two sweeping-beam lighthouses, chimney-smoke cottages, palms and pines under drifting cloud shadows and gulls. Gather the 12 Dawn Shards (four at a time wake a shrine), dash through storm wisps untouched at the cost of starlight, and relight all three shrines as dawn light grows across the water. Along the way, six costumed islanders (harbour keeper, fisherman, shrine keeper, sea captain, lighthouse keeper, shell merchant) talk in speech bubbles and offer three side quests: deliver Marla's parcel, rescue swimmer Tam, and trade eight shells with Pell for hull repairs.
+**What you do:** You are Zahra, guide of the last caravan, in a free-roam low-poly 3D desert rendered with native WebGL (no libraries, no network). Explore eight named places — Caravan Camp with its tents and camels, the palm-ringed oases of Qamar, Zafira Wells and Palmshadow, the Sunken Ruins, the glowing Crystal Canyon, the Spice Market and the Whispering Dunes — under a gradient sky with drifting clouds and circling birds. Gather Sun Opals (four at a time wake a gate), dash through hunting sand devils unharmed, and turn the waterwheels again so the aqueducts flow. Six costumed desert folk (elder, spice merchant, gate keeper, potter, well sister, dune captain) talk and offer three side quests: deliver Layla's saffron parcel, rescue stranded Tam, and trade eight golden dates for a full waterskin.
 
-**Why it fits the brief:** a complete, original open world shown in its screenshots — map, character (Pip in her sailboat), route, landmarks (three shrines, eight named islands), a clear task with win/lose states, and a world crossed by vehicle (sailboat). Keyboard, mouse-free desktop play plus touch controls; runs offline from static files with no network requests and no dependencies.
+**Why it fits the brief:** a complete, original 3D open world shown in its screenshots — terrain, character (Zahra with orbiting opals), routes (aqueduct channels, minimap, labelled map), landmarks (three water-gates, ruins, crystal canyon, market), a clear main task with win/lose states plus side quests, and free third-person exploration. Keyboard + mouse-orbit desktop play plus touch joystick; runs offline from static files with no network requests and no dependencies.
 
-**Controls:** WASD/arrows sail · Shift dash · E talk/deliver · M chart · R restart · touch joystick + ACT/DASH on touch devices.
+**Controls:** WASD move · drag mouse / arrows orbit camera · Shift dash · E talk/deliver · M map · N mute · R restart · touch joystick + ACT/DASH.
 
-**Tech:** one self-contained `game/index.html` (Canvas 2D), `main.ts` entry for Node 22, MIT license, screenshots are real renders of the game's own code.
+**Tech:** one self-contained `game/index.html` (native WebGL, flat-shaded low-poly geometry built in code), `main.ts` entry for Node 22, MIT license, screenshots are real renders of the game's own code.

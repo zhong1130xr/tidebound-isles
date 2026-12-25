@@ -1,8 +1,9 @@
-// Tidebound Isles — make.fun best-open-world-game entry (Node 22, standard library only).
-// The game is this directory's game/ folder: one self-contained index.html (Canvas 2D, no
-// library, no network request) that plays offline in a desktop browser. You are Pip, the
-// tide-courier, sailing a 3400x2400 open sea between eight named islands, gathering the 12
-// Dawn Shards, dodging storm wisps, and relighting three shrines. This program copies game/
+// Ember Dunes — make.fun best-open-world-game entry (Node 22, standard library only).
+// The game is this directory's game/ folder: one self-contained index.html (native WebGL
+// low-poly 3D, no library, no network request) that plays offline in a desktop browser.
+// You are Zahra, guide of the last caravan, crossing a 3D desert of dunes, oases, ruins
+// and a spice market, gathering the 12 Sun Opals, dodging sand devils, and waking the
+// three ancient water-gates. This program copies game/
 // and screenshots/ beside it to the output directory and writes dossier.json with the
 // vendored make.fun library's buildDossier().
 // Outside the grader's container: mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
