@@ -10,13 +10,14 @@
  .hud p{margin:4px 0 0;font-size:14px;opacity:.95}
  #objective{position:fixed;top:12px;right:14px;z-index:3;background:#241733b8;border:1px solid #ffd98a88;border-radius:14px;padding:10px 13px;max-width:270px;font-size:14px;line-height:1.45;pointer-events:none}
  #objective b{color:#ffd98a}
- #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:4;background:#241733d9;border:1px solid #ffd98a;border-radius:999px;padding:10px 18px;font-size:15px;opacity:0;transition:opacity .25s;pointer-events:none;white-space:nowrap}
- #prompt{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:4;background:#fff3d6;color:#4a2c14;border-radius:999px;padding:8px 16px;font-size:15px;display:none;pointer-events:none;box-shadow:0 4px 18px #0007}
+ #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:4;background:#241733d9;border:1px solid #ffd98a;border-radius:18px;padding:10px 18px;font-size:15px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:min(92vw,560px);box-sizing:border-box;text-align:center;line-height:1.4;overflow-wrap:anywhere}
+ #prompt{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:4;background:#fff3d6;color:#4a2c14;border-radius:18px;padding:8px 16px;font-size:15px;display:none;pointer-events:none;box-shadow:0 4px 18px #0007;max-width:min(92vw,520px);box-sizing:border-box;text-align:center;line-height:1.4;overflow-wrap:anywhere}
  #joy{position:fixed;left:22px;bottom:24px;width:118px;height:118px;border-radius:50%;background:#ffffff22;border:2px solid #ffffff55;z-index:5;display:none;touch-action:none}
  #stick{position:absolute;left:34px;top:34px;width:50px;height:50px;border-radius:50%;background:#ffd98acc;box-shadow:0 3px 12px #0008}
  #act{position:fixed;right:24px;bottom:38px;width:84px;height:84px;border-radius:50%;border:2px solid #ffd98a;background:#7a3b1ecc;color:#fff7e6;font:600 15px Georgia,serif;z-index:5;display:none;touch-action:none}
  body.touch #joy,body.touch #act{display:block}
- @media(max-width:640px){.hud h1{font-size:17px}.hud p{display:none}#objective{max-width:190px;font-size:12px}}
+ @media(max-width:640px){.hud{left:10px;top:10px}.hud h1{font-size:17px}.hud p{display:none}#objective{right:10px;top:10px;max-width:min(46vw,190px);font-size:12px;padding:8px 10px}#toast{bottom:150px;font-size:13px;padding:8px 12px}#prompt{bottom:196px;font-size:13px;padding:7px 12px}}
+ @media(max-width:380px){#objective{max-width:42vw}.hud h1{font-size:15px}}
 </style></head><body>
 <canvas id="c"></canvas>
 <div class="hud"><h1>Ember Dunes · 3D</h1><p>WASD move · drag to look · E interact · Shift run</p></div>
@@ -28,6 +29,13 @@
 /* Ember Dunes independent 3D sample. Native WebGL, single file, offline.
    Separate save key from the 2D game; main 2D baseline is untouched. */
 const SAVE_KEY='ember-dunes-3d-save-v1';
+const PARAMS=new URLSearchParams(location.search);
+const shotMode=PARAMS.get('shot');
+// Self-test and screenshot presets are read-only with respect to the real
+// save: they may move the player and flip lit/climbed in memory, but
+// persist() below is a no-op in these modes, so a player's progress can
+// never be overwritten by ?test=1 or ?shot=... (Codex P0).
+const ISOLATED=PARAMS.has('test')||!!shotMode;
 const canvas=document.getElementById('c'), gl=canvas.getContext('webgl',{antialias:true});
 if(!gl){document.body.innerHTML='<p style="padding:30px">WebGL is not available on this device.</p>';throw new Error('no webgl');}
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), lerp=(a,b,t)=>a+(b-a)*t;
@@ -44,11 +52,18 @@ function terrainH(x,z){
 }
 const colliders=[]; // {x,z,r}
 const lantern={x:0,z:-13.5};
-let save={lit:false,x:0,z:9,yaw:0};
+let save={lit:false,climbed:false,x:0,z:9,yaw:0};
 try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s&&isFinite(s.x))save=Object.assign(save,s);}catch(e){}
 const player={x:save.x,z:save.z,yaw:save.yaw||0,pitch:.34,face:Math.PI,speed:0,bob:0};
-let lit=!!save.lit, climbed=false, interacted=lit;
-function persist(){try{localStorage.setItem(SAVE_KEY,JSON.stringify({lit,x:player.x,z:player.z,yaw:player.yaw}));}catch(e){}}
+// climbed is part of the quest order (dune first, lantern second) and is
+// persisted, so refreshing after the climb does not reset it. A legacy
+// save with lit=true implies the climb already happened.
+let lit=!!save.lit, climbed=!!save.climbed||lit, interacted=lit;
+function serializeSave(){return JSON.stringify({lit,climbed,x:player.x,z:player.z,yaw:player.yaw});}
+function persist(){if(ISOLATED)return;
+  try{localStorage.setItem(SAVE_KEY,serializeSave());}catch(e){}}
+// No unload/visibility persist: progress is saved at the moment it happens
+// (climb, light), so leaving the page can never clobber a newer save.
 // ---------- shaders ----------
 function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
   if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
@@ -415,24 +430,24 @@ function buildDynamic(t){
   b.lathe(px,py+bobY,pz,headProfile,C.skin,34,f,.88);
   ballL(.39,2.34,-.01,.04,.075,.06,C.skin);ballL(-.39,2.34,-.01,.04,.075,.06,C.skin); // ears
   // hair: slim side locks tucked behind cheeks, not a helmet
-  ballL(.385,2.44,-.16,.085,.25,.19,C.hair);ballL(-.385,2.44,-.16,.085,.25,.19,C.hair);
-  ballL(0,2.60,-.23,.37,.27,.24,C.hair);
-  for(const s of[1,-1])b.tube(L(s*.35,2.60,.08),L(s*.39,2.24,-.04),.05,.036,C.hair,7);
+  ballL(.39,2.44,-.23,.075,.25,.16,C.hair);ballL(-.39,2.44,-.23,.075,.25,.16,C.hair);
+  ballL(0,2.60,-.26,.37,.27,.22,C.hair);
+  for(const s of[1,-1])b.tube(L(s*.36,2.60,-.02),L(s*.40,2.24,-.12),.045,.032,C.hair,7);
   // expressive almond eyes, C11-style: layered white / iris / pupil, two
   // highlights, a skin upper lid, a tapered lash line with an outer wing,
   // and a whisper-thin lower lid line so the eye sits IN the face.
   for(const s of[1,-1]){
-    ballL(s*.155,2.43,.315,.142,.088,.05,C.white);                              // almond white, wider than tall
-    ballL(s*.155,2.43,.350,.078,.066,.038,[.45,.25,.12]);                       // warm iris
-    ballL(s*.155,2.432,.378,.042,.040,.026,C.hair);                             // pupil
-    ballL(s*.13,2.47,.398,.020,.024,.014,C.white);                              // main highlight
-    ballL(s*.18,2.40,.392,.010,.012,.009,[1,.92,.80]);                          // lower sparkle
-    ballL(s*.155,2.505,.322,.14,.038,.042,C.skin);                              // upper lid
-    b.tube(L(s*.035,2.465,.345),L(s*.115,2.518,.372),.021,.019,C.hair,6);       // lash line
-    b.tube(L(s*.115,2.518,.372),L(s*.22,2.515,.348),.019,.016,C.hair,6);
-    b.tube(L(s*.22,2.515,.348),L(s*.30,2.492,.298),.016,.007,C.hair,6);         // outer wing
-    b.tube(L(s*.065,2.368,.345),L(s*.155,2.35,.360),.008,.008,[.55,.36,.26],5); // lower lid
-    b.tube(L(s*.155,2.35,.360),L(s*.245,2.372,.322),.008,.006,[.55,.36,.26],5);
+    ballL(s*.155,2.43,.284,.132,.070,.026,C.white);                             // almond white, flush in socket
+    ballL(s*.155,2.43,.304,.066,.056,.020,[.45,.25,.12]);                       // warm iris
+    ballL(s*.155,2.432,.320,.036,.034,.014,C.hair);                             // pupil
+    ballL(s*.13,2.47,.342,.018,.022,.010,C.white);                              // main highlight
+    ballL(s*.18,2.40,.338,.009,.011,.007,[1,.92,.80]);                          // lower sparkle
+    ballL(s*.155,2.502,.300,.138,.036,.034,C.skin);                             // upper lid
+    b.tube(L(s*.035,2.462,.322),L(s*.115,2.514,.344),.020,.018,C.hair,6);       // lash line
+    b.tube(L(s*.115,2.514,.344),L(s*.22,2.512,.324),.018,.015,C.hair,6);
+    b.tube(L(s*.22,2.512,.324),L(s*.30,2.49,.282),.015,.007,C.hair,6);          // outer wing
+    b.tube(L(s*.065,2.37,.322),L(s*.155,2.352,.334),.008,.008,[.55,.36,.26],5); // lower lid
+    b.tube(L(s*.155,2.352,.334),L(s*.245,2.374,.302),.008,.006,[.55,.36,.26],5);
     b.tube(L(s*.06,2.678,.332),L(s*.15,2.698,.35),.021,.019,C.hair,6);          // brow, gentle arc
     b.tube(L(s*.15,2.698,.35),L(s*.255,2.682,.31),.019,.010,C.hair,6);
     // blush: two near-skin tones, paper-thin and flush, so it reads as a
@@ -481,15 +496,18 @@ function buildDynamic(t){
     const cuff=L(s*.62,wave?2.28:1.08,wave?.26:swing*s*.92);
     b.ball(cuff[0],cuff[1],cuff[2],.145,.10,.145,C.gold,11,8);
     const hp=wave?L(.82,2.68,.32):L(s*.60,.88,swing*s);
-    b.ball(hp[0],hp[1],hp[2],.15,.17,.09,C.skin,12,9,f);                        // palm
+    b.tube(ha,hp,.13,.14,C.skin,9);                                             // wrist, bridges sleeve to palm
+    b.ball(ha[0],ha[1],ha[2],.14,.14,.14,C.skin,11,8);
+    b.ball(hp[0],hp[1],hp[2],.16,.19,.10,C.skin,13,10,f);                       // palm
     for(let fg=0;fg<4;fg++){                                                    // short, thick, rounded fingers
       const off=(fg-1.5)*.068, len=.15-Math.abs(fg-1.5)*.022;
-      const base=wave?L(.82+off,2.79,.34):L(s*.60+off,.77,swing*s+.03);
+      // finger bases start INSIDE the palm so no seam/gap shows at the knuckles
+      const base=wave?L(.82+off,2.72,.34):L(s*.60+off,.84,swing*s+.03);
       const mid=wave?L(.82+off*1.12,2.79+len*.55,.355):L(s*.60+off*1.1,.77-len*.55,swing*s+.05);
       const tip=wave?L(.82+off*1.18,2.79+len,.36):L(s*.60+off*1.15,.77-len,swing*s+.07);
       b.tube(base,mid,.047,.043,C.skin,8);b.tube(mid,tip,.043,.036,C.skin,8);
       b.ball(tip[0],tip[1],tip[2],.037,.037,.037,C.skin,8,6);}
-    const thBase=wave?L(.66,2.62,.34):L(s*.48,.86,swing*s+.05);
+    const thBase=wave?L(.72,2.62,.34):L(s*.54,.88,swing*s+.05);
     const thTip=wave?L(.56,2.80,.36):L(s*.42,.70,swing*s+.10);
     b.tube(thBase,thTip,.036,.028,C.skin,7);                                    // thumb
     const ft=L(s*.26,.10,-swing*s*.85);b.ball(ft[0],ft[1],ft[2],.17,.11,.32,C.brown,10,7,f);
@@ -548,7 +566,7 @@ const keys={}, joyVec={x:0,y:0};
 addEventListener('keydown',e=>{keys[e.code]=true;
   if(e.code==='KeyE')tryInteract(); if(['ArrowUp','ArrowDown','Space'].includes(e.code))e.preventDefault();});
 addEventListener('keyup',e=>keys[e.code]=false);
-addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;resetStick();});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;joyId=null;drag=null;resetStick();});
 let drag=null;
 canvas.addEventListener('pointerdown',e=>{drag={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
@@ -559,10 +577,14 @@ canvas.addEventListener('pointerup',endDrag);canvas.addEventListener('pointercan
 const joyEl=document.getElementById('joy'),stickEl=document.getElementById('stick');
 function resetStick(){stickEl.style.left='34px';stickEl.style.top='34px';}
 let joyId=null;
-joyEl.addEventListener('pointerdown',e=>{joyId=e.pointerId;joyEl.setPointerCapture(e.pointerId);joyMove(e);e.preventDefault();});
+joyEl.addEventListener('pointerdown',e=>{
+  if(joyId!==null)return;               // second finger cannot steal the stick
+  joyId=e.pointerId;try{joyEl.setPointerCapture(e.pointerId);}catch(err){}
+  joyMove(e);e.preventDefault();});
 joyEl.addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e);});
 const joyEnd=e=>{if(e.pointerId===joyId){joyId=null;joyVec.x=joyVec.y=0;resetStick();}};
 joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
+joyEl.addEventListener('lostpointercapture',joyEnd);
 function joyMove(e){const r=joyEl.getBoundingClientRect();
   let dx=(e.clientX-(r.left+r.width/2))/(r.width/2),dy=(e.clientY-(r.top+r.height/2))/(r.height/2);
   const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l;}
@@ -576,15 +598,21 @@ let toastTimer=0;
 function toast(msg){toastEl.textContent=msg;toastEl.style.opacity=1;
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastEl.style.opacity=0,3200);}
 function nearLantern(){return Math.hypot(player.x-lantern.x,player.z-lantern.z)<4.2;}
+function refreshObjective(){
+  const el=document.getElementById('objective');
+  if(lit)el.innerHTML='<b>Sample complete</b><br>Lantern lit. Keep exploring — your 3D save is separate.';
+  else if(climbed)el.innerHTML='<b>Sample goal</b><br>Dune climbed ✓ Now return to camp and light the caravan lantern.';
+  else el.innerHTML='<b>Sample goal</b><br>Leave the camp and climb the eastern dune first, then return and light the caravan lantern.';
+}
 function tryInteract(){
   if(!nearLantern()){toast('Walk to the stone lantern at the north edge of camp.');return false;}
   if(lit){toast('The caravan lantern is already glowing.');return true;}
-  lit=true;interacted=true;persist();
+  if(!climbed){toast('The lantern stays dark for now — climb the eastern dune first, then come back.');return false;}
+  lit=true;interacted=true;persist();refreshObjective();
   toast('✦ The caravan lantern is lit — the camp can find its way home.');
-  document.getElementById('objective').innerHTML='<b>Sample complete</b><br>Lantern lit. Keep exploring the dune, or reload — your 3D save is separate.';
   return true;
 }
-if(lit)document.getElementById('objective').innerHTML='<b>Lantern lit</b><br>Welcome back. Climb the eastern dune for the view.';
+refreshObjective();
 // ---------- update ----------
 function step(dt){
   let ix=0,iz=0;
@@ -608,36 +636,73 @@ function step(dt){
   for(const c of colliders){const dx=player.x-c.x,dz=player.z-c.z,d=Math.hypot(dx,dz);
     if(d<c.r&&d>.001){player.x=c.x+dx/d*c.r;player.z=c.z+dz/d*c.r;}}
   const h=terrainH(player.x,player.z);
-  if(!climbed&&h>4.2&&player.x>24){climbed=true;toast('You climbed the eastern dune — the whole camp glows below.');}
+  if(!climbed&&h>4.2&&player.x>24){climbed=true;persist();refreshObjective();
+    toast('You climbed the eastern dune — now return and light the caravan lantern.');}
   promptEl.style.display=(!lit&&nearLantern())?'block':'none';
-  promptEl.textContent=document.body.classList.contains('touch')?'Tap Light — light the lantern':'Press E — light the lantern';
+  promptEl.textContent=!climbed?'Climb the eastern dune first — then the lantern can be lit'
+    :(document.body.classList.contains('touch')?'Tap Light — light the lantern':'Press E — light the lantern');
 }
 // ---------- render ----------
 function resize(){const dpr=Math.min(devicePixelRatio||1,2);
   canvas.width=innerWidth*dpr;canvas.height=innerHeight*dpr;gl.viewport(0,0,canvas.width,canvas.height);}
 addEventListener('resize',resize);resize();
 let last=performance.now(),frames=0;
+// Exact segment-vs-circle camera collision. The old sampled boom stopped
+// at a 0.22 minimum fraction, which still left the camera inside a tent
+// when the player stood right against it. Now: find the earliest entry
+// into any collider (expanded a touch, height-aware), clamp just before
+// it, and if that would crush the camera into the player, swing the boom
+// sideways / lift it until the segment is clear.
+function colliderH(c){return c.r>=2.8?5.0:c.r>=2.0?4.8:c.r>=1.6?3.9:2.2;}
+function boomClearFraction(eye,cam){
+  let clear=1;
+  const dx=cam[0]-eye[0],dz=cam[2]-eye[2],dy=cam[1]-eye[1];
+  const a=dx*dx+dz*dz; if(a<1e-6)return 1;
+  for(const c of colliders){
+    const R=c.r+0.06, fx=eye[0]-c.x, fz=eye[2]-c.z;
+    const b=2*(fx*dx+fz*dz), cc=fx*fx+fz*fz-R*R;
+    const disc=b*b-4*a*cc; if(disc<0)continue;
+    const sq=Math.sqrt(disc);
+    let t0=(-b-sq)/(2*a), t1=(-b+sq)/(2*a);
+    if(t1<0||t0>1)continue;
+    t0=Math.max(t0,0);
+    const yAt=eye[1]+dy*t0;
+    if(yAt<terrainH(c.x,c.z)+colliderH(c))clear=Math.min(clear,t0);
+  }
+  return clear;
+}
+function computeCamera(py){
+  const dist=player.camDist||7.6;
+  const eye=[player.x,py+2.2,player.z];
+  let best=null;
+  const tryBoom=(offs,lifts)=>{for(const off of offs){
+    for(const lift of lifts){
+      const yaw=player.yaw+off,pitch=clamp(player.pitch+lift,.08,1.25);
+      const cp=Math.cos(pitch),sp=Math.sin(pitch);
+      const cam=[player.x+Math.sin(yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(yaw)*cp*dist];
+      cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
+      const clear=boomClearFraction(eye,cam);
+      const score=clear-Math.abs(off)*.06-lift*.05;
+      if(!best||score>best.score)best={cam,clear,score};
+    }
+  }};
+  tryBoom([0,.38,-.38],[0,.35]);
+  if(best.clear>=1&&Math.abs(best.cam[0]-player.x-Math.sin(player.yaw)*Math.cos(player.pitch)*dist)<.01)
+    return best.cam;
+  // only swing wide / lift high when hugging an obstacle (tent wall)
+  if(best.clear<.55)tryBoom([.75,-.75,1.15,-1.15,0],[.7,1.05]);
+  if(best.clear<1){
+    const s=Math.max(.12,best.clear-.03);
+    best.cam=[eye[0]+(best.cam[0]-eye[0])*s,eye[1]+(best.cam[1]-eye[1])*s,eye[2]+(best.cam[2]-eye[2])*s];
+  }
+  return best.cam;
+}
 function frame(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;frames++;
   step(dt);
   const t=now/1000,py=terrainH(player.x,player.z);
-  const dist=player.camDist||7.6,cp=Math.cos(player.pitch),sp=Math.sin(player.pitch);
-  const cam=[player.x+Math.sin(player.yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(player.yaw)*cp*dist];
-  cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
-  // camera collision: shorten the boom before the first tent/camel/palm it would cross
-  {
-    let sHit=1;
-    for(let s=.15;s<=1;s+=.03){
-      const cx2=player.x+(cam[0]-player.x)*s,cz2=player.z+(cam[2]-player.z)*s;
-      const cy2=py+2.2+(cam[1]-py-2.2)*s;
-      let blocked=false;
-      for(const c of colliders)
-        if(Math.hypot(cx2-c.x,cz2-c.z)<c.r*.92&&cy2<terrainH(c.x,c.z)+4.2){blocked=true;break;}
-      if(blocked){sHit=Math.max(.22,s-.06);break;}
-    }
-    if(sHit<1){cam[0]=player.x+(cam[0]-player.x)*sHit;cam[2]=player.z+(cam[2]-player.z)*sHit;
-      cam[1]=py+2.2+(cam[1]-py-2.2)*sHit;}
-  }
+  const cam=computeCamera(py);
+  window.__cam=cam;
   const view=lookAt(cam,[player.x,py+2.0,player.z],[0,1,0]);
   const proj=perspective(1.05,canvas.width/canvas.height,.1,240);
   const mvp=mul(proj,view);
@@ -658,38 +723,65 @@ function frame(now){
 }
 requestAnimationFrame(frame);
 // ---------- headless self-test: ?test=1 ----------
-if(new URLSearchParams(location.search).has('test')){
+if(PARAMS.has('test')){
   const out={};
+  const saveBefore=localStorage.getItem(SAVE_KEY);
   const start={x:player.x,z:player.z,h:terrainH(player.x,player.z)};
+  // quest order: lantern must refuse before the climb
+  lit=false;climbed=false;player.x=lantern.x;player.z=lantern.z+3.4;
+  out.earlyLightDenied=tryInteract()===false&&lit===false;
   // walk east out of camp and up the dune (simulate held keys through step())
-  player.x=14;player.z=-3;player.yaw=-Math.PI/2; // face east
+  player.x=14;player.z=-3;player.yaw=-Math.PI/2;
   keys.KeyW=true;for(let i=0;i<125;i++)step(1/30);keys.KeyW=false;
   out.walkedEast=player.x>24; out.duneHeight=+terrainH(player.x,player.z).toFixed(2);
   out.climbed=climbed&&out.duneHeight>4.2;
+  // climbed is serialized and a reload-parse restores it
+  const ser=JSON.parse(serializeSave());
+  out.climbedSerialized=ser.climbed===true;
+  out.reloadRestoresClimbed=(!!ser.climbed||!!ser.lit)===true;
   const yaw0=player.yaw;player.yaw+=1.2;out.cameraTurns=Math.abs(player.yaw-yaw0)>1;
   // collision: walk into a tent, must stay outside its radius
   player.x=-7;player.z=2;player.yaw=0;keys.KeyW=true;
   for(let i=0;i<90;i++)step(1/30);keys.KeyW=false;
   out.collision=Math.hypot(player.x+7,player.z+5)>=2.85;
-  // interaction at lantern with feedback + separate save key
-  lit=false;player.x=lantern.x;player.z=lantern.z+3.4;
+  // camera hugging a tent: boom aimed through the tent must not end inside it
+  player.x=-7;player.z=-1.9;player.yaw=Math.PI;player.pitch=.34;player.camDist=7.6;
+  const camT=computeCamera(terrainH(player.x,player.z));
+  out.camOutsideTent=Math.hypot(camT[0]+7,camT[2]+5)>=2.9||camT[1]>terrainH(-7,-5)+5.0;
+  out.camPos=camT.map(v=>+v.toFixed(2));
+  // joystick: second finger cannot steal, first finger keeps control
+  document.body.classList.add('touch');
+  const jr=joyEl.getBoundingClientRect(),jx=jr.left+jr.width/2,jy=jr.top+jr.height/2;
+  const pe=(type,id,x,y)=>joyEl.dispatchEvent(new PointerEvent(type,{pointerId:id,clientX:x,clientY:y,bubbles:true}));
+  pe('pointerdown',11,jx+30,jy);const v1={x:joyVec.x,y:joyVec.y};
+  pe('pointerdown',22,jx-40,jy+40);pe('pointermove',22,jx-45,jy-45);
+  out.joySecondFingerIgnored=joyVec.x===v1.x&&joyVec.y===v1.y&&joyId===11;
+  pe('pointerup',22,jx-45,jy-45);
+  out.joyFirstKeepsAfterSecondUp=joyId===11&&joyVec.x===v1.x;
+  pe('pointerup',11,jx+30,jy);
+  out.joyReleased=joyId===null&&joyVec.x===0&&joyVec.y===0;
+  // interaction at lantern after climb, with feedback
+  player.x=lantern.x;player.z=lantern.z+3.4;
   out.interact=tryInteract()&&lit;
-  const saved=JSON.parse(localStorage.getItem(SAVE_KEY)||'{}');
-  out.saveKeySeparate=saved.lit===true&&SAVE_KEY==='ember-dunes-3d-save-v1';
   out.toastShown=toastEl.textContent.includes('lit');
   out.startInCamp=Math.hypot(start.x,start.z)<17;
   out.staticVerts=staticData.length/9;
+  // P0: the whole test must not have touched the real save, byte for byte
+  const saveAfter=localStorage.getItem(SAVE_KEY);
+  out.saveBefore=saveBefore;out.saveAfter=saveAfter;
+  out.saveUntouched=saveBefore===saveAfter;
+  out.saveKeySeparate=SAVE_KEY==='ember-dunes-3d-save-v1';
   window.__TEST=out;
   document.title='TEST '+JSON.stringify(out);
   const pre=document.createElement('pre');pre.id='testout';pre.textContent=JSON.stringify(out);
   pre.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;background:#000c;color:#9f9;padding:8px;font-size:12px;max-width:92vw;white-space:pre-wrap';
   document.body.appendChild(pre);
 }
-const shotMode=new URLSearchParams(location.search).get('shot');
 if(shotMode==='dune'){player.x=34;player.z=-6;player.yaw=2.25;player.face=2.25;lit=true;climbed=true;}
 if(shotMode==='camp'){player.x=0;player.z=6.2;player.yaw=0;player.face=0;player.pitch=.10;player.camDist=8.6;lit=true;}
 if(shotMode==='close'){player.x=5.2;player.z=5.4;player.yaw=.55;player.face=.55;player.pitch=.03;player.camDist=3.4;}
 if(shotMode==='tent'){player.x=-2.5;player.z=-8.5;player.yaw=-.9;player.face=-.9;player.pitch=.30;}
 if(shotMode==='lantern'){player.x=1.8;player.z=-10.2;player.yaw=.35;player.face=.35;player.pitch=.22;lit=true;}
-window.__game={player,terrainH,tryInteract,get lit(){return lit;},get climbed(){return climbed;}};
+window.__game={player,terrainH,tryInteract,computeCamera,serializeSave,SAVE_KEY,ISOLATED,
+  get lit(){return lit;},get climbed(){return climbed;},get joyId(){return joyId;},joyVec};
 </script></body></html>
