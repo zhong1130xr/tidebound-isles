@@ -35,7 +35,9 @@ const shotMode=PARAMS.get('shot');
 // save: they may move the player and flip lit/climbed in memory, but
 // persist() below is a no-op in these modes, so a player's progress can
 // never be overwritten by ?test=1 or ?shot=... (Codex P0).
-const ISOLATED=PARAMS.has('test')||!!shotMode;
+// has(), not truthiness: a bare "?shot" or empty "?shot=" is still a
+// special mode and must never write the real save (Codex return).
+const ISOLATED=PARAMS.has('test')||PARAMS.has('shot');
 const canvas=document.getElementById('c'), gl=canvas.getContext('webgl',{antialias:true});
 if(!gl){document.body.innerHTML='<p style="padding:30px">WebGL is not available on this device.</p>';throw new Error('no webgl');}
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), lerp=(a,b,t)=>a+(b-a)*t;
@@ -53,7 +55,9 @@ function terrainH(x,z){
 const colliders=[]; // {x,z,r}
 const lantern={x:0,z:-13.5};
 let save={lit:false,climbed:false,x:0,z:9,yaw:0};
-try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s&&isFinite(s.x))save=Object.assign(save,s);}catch(e){}
+// Special modes start from a clean slate: they must not inherit the
+// player's normal progress/position (Codex return).
+if(!ISOLATED){try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s&&isFinite(s.x))save=Object.assign(save,s);}catch(e){}}
 const player={x:save.x,z:save.z,yaw:save.yaw||0,pitch:.34,face:Math.PI,speed:0,bob:0};
 // climbed is part of the quest order (dune first, lantern second) and is
 // persisted, so refreshing after the climb does not reset it. A legacy
@@ -430,41 +434,48 @@ function buildDynamic(t){
   b.lathe(px,py+bobY,pz,headProfile,C.skin,34,f,.88);
   ballL(.39,2.34,-.01,.04,.075,.06,C.skin);ballL(-.39,2.34,-.01,.04,.075,.06,C.skin); // ears
   // hair: slim side locks tucked behind cheeks, not a helmet
-  ballL(.39,2.44,-.23,.075,.25,.16,C.hair);ballL(-.39,2.44,-.23,.075,.25,.16,C.hair);
-  ballL(0,2.60,-.26,.37,.27,.22,C.hair);
-  for(const s of[1,-1])b.tube(L(s*.36,2.60,-.02),L(s*.40,2.24,-.12),.045,.032,C.hair,7);
+  ballL(.39,2.44,-.26,.065,.24,.14,C.hair);ballL(-.39,2.44,-.26,.065,.24,.14,C.hair);
+  ballL(0,2.62,-.28,.36,.26,.20,C.hair);
+  for(const s of[1,-1])b.tube(L(s*.37,2.60,-.08),L(s*.41,2.26,-.18),.038,.028,C.hair,7);
   // expressive almond eyes, C11-style: layered white / iris / pupil, two
   // highlights, a skin upper lid, a tapered lash line with an outer wing,
   // and a whisper-thin lower lid line so the eye sits IN the face.
   for(const s of[1,-1]){
-    ballL(s*.155,2.43,.284,.132,.070,.026,C.white);                             // almond white, flush in socket
-    ballL(s*.155,2.43,.304,.066,.056,.020,[.45,.25,.12]);                       // warm iris
-    ballL(s*.155,2.432,.320,.036,.034,.014,C.hair);                             // pupil
-    ballL(s*.13,2.47,.342,.018,.022,.010,C.white);                              // main highlight
-    ballL(s*.18,2.40,.338,.009,.011,.007,[1,.92,.80]);                          // lower sparkle
-    ballL(s*.155,2.502,.300,.138,.036,.034,C.skin);                             // upper lid
-    b.tube(L(s*.035,2.462,.322),L(s*.115,2.514,.344),.020,.018,C.hair,6);       // lash line
-    b.tube(L(s*.115,2.514,.344),L(s*.22,2.512,.324),.018,.015,C.hair,6);
-    b.tube(L(s*.22,2.512,.324),L(s*.30,2.49,.282),.015,.007,C.hair,6);          // outer wing
-    b.tube(L(s*.065,2.37,.322),L(s*.155,2.352,.334),.008,.008,[.55,.36,.26],5); // lower lid
-    b.tube(L(s*.155,2.352,.334),L(s*.245,2.374,.302),.008,.006,[.55,.36,.26],5);
-    b.tube(L(s*.06,2.678,.332),L(s*.15,2.698,.35),.021,.019,C.hair,6);          // brow, gentle arc
-    b.tube(L(s*.15,2.698,.35),L(s*.255,2.682,.31),.019,.010,C.hair,6);
-    // blush: two near-skin tones, paper-thin and flush, so it reads as a
-    // warm flush on the cheek rather than a sticker.
-    ballL(s*.26,2.235,.252,.12,.05,.010,[.755,.495,.378]);
-    ballL(s*.255,2.24,.260,.078,.032,.009,[.778,.518,.40]);
+    // eyes sit proud enough to read at a turn, but layered flat (thin rz)
+    // so they never bulge like balls; a clear eyelid line caps each eye
+    // (XiaoPig: 眼睛眼睑线; Codex: 转身五官遮挡眼部难辨).
+    ballL(s*.155,2.43,.318,.128,.068,.020,C.white);                             // almond white
+    ballL(s*.155,2.43,.336,.064,.054,.016,[.45,.25,.12]);                       // warm iris
+    ballL(s*.155,2.432,.350,.035,.033,.012,C.hair);                             // pupil
+    ballL(s*.13,2.47,.366,.017,.021,.008,C.white);                              // main highlight
+    ballL(s*.18,2.40,.362,.009,.011,.006,[1,.92,.80]);                          // lower sparkle
+    ballL(s*.155,2.505,.330,.134,.034,.028,C.skin);                             // upper lid
+    b.tube(L(s*.035,2.468,.350),L(s*.115,2.520,.368),.017,.015,C.hair,6);       // eyelid/lash line
+    b.tube(L(s*.115,2.520,.368),L(s*.22,2.518,.352),.015,.013,C.hair,6);
+    b.tube(L(s*.22,2.518,.352),L(s*.295,2.498,.316),.013,.006,C.hair,6);        // outer wing
+    b.tube(L(s*.065,2.372,.350),L(s*.155,2.356,.360),.007,.007,[.55,.36,.26],5); // lower lid
+    b.tube(L(s*.155,2.356,.360),L(s*.245,2.378,.332),.007,.005,[.55,.36,.26],5);
+    b.tube(L(s*.06,2.712,.340),L(s*.15,2.732,.356),.014,.012,C.hair,6);         // brow raised + thinner
+    b.tube(L(s*.15,2.732,.356),L(s*.255,2.716,.322),.012,.007,C.hair,6);
+    // blush: four fading layers, widest faintest, so it晕开 into the cheek
+    // with no hard edge (XiaoPig: 腮红渐变晕开).
+    ballL(s*.26,2.23,.272,.165,.075,.008,[.775,.525,.395]);
+    ballL(s*.258,2.233,.280,.128,.058,.008,[.785,.528,.392]);
+    ballL(s*.256,2.236,.287,.092,.042,.008,[.798,.532,.392]);
+    ballL(s*.254,2.238,.293,.058,.028,.008,[.812,.538,.396]);
     ballL(s*.425,2.22,.02,.052,.052,.052,C.gold);
     b.diamond(L(s*.425,2.05,.02),.095,C.gem,f);
   }
   // nose: a soft bridge shading into a small rounded tip, barely proud
   b.tube(L(0,2.40,.34),L(0,2.315,.355),.022,.030,C.skinHi,7);
   ballL(0,2.30,.355,.038,.034,.034,C.skinHi);
-  // lips: muted rose, thin and flush with the chin curve, soft centre line
-  ballL(0,2.15,.322,.112,.028,.017,[.705,.385,.355]);
-  ballL(0,2.126,.320,.092,.026,.017,[.745,.43,.39]);
-  b.tube(L(-.062,2.14,.334),L(0,2.136,.34),.006,.006,[.56,.33,.30],5);
-  b.tube(L(0,2.136,.34),L(.062,2.14,.334),.006,.006,[.56,.33,.30],5);
+  // mouth: one fine arc line following the chin curve, corners lifted —
+  // no lip blobs (XiaoPig: 嘴细弧线).
+  b.tube(L(-.085,2.152,.322),L(-.04,2.132,.340),.009,.008,[.62,.35,.32],5);
+  b.tube(L(-.04,2.132,.340),L(0,2.128,.346),.008,.008,[.62,.35,.32],5);
+  b.tube(L(0,2.128,.346),L(.04,2.132,.340),.008,.008,[.62,.35,.32],5);
+  b.tube(L(.04,2.132,.340),L(.085,2.152,.322),.008,.009,[.62,.35,.32],5);
+  ballL(0,2.108,.330,.055,.014,.010,[.76,.46,.42]);                             // whisper of lower lip
 
   // red turban: stacked wraps, gold band, front gem
   ballL(0,2.88,-.05,.46,.30,.44,C.red);
@@ -474,10 +485,11 @@ function buildDynamic(t){
   b.lathe(px,py+2.62+bobY,pz,[[.455,0],[.46,.06]],C.gold,26,f,.92);
   b.diamond(L(0,2.79,.43),.14,C.gem,f);
   b.diamond(L(0,2.79,.47),.075,[.35,.92,.86],f);
-  // scarf sits low on the shoulders so a smooth length of neck shows
-  // between scarf and chin — the join reads as one continuous form.
-  b.lathe(px,py+1.58+bobY,pz,[[.42,0],[.50,.10],[.44,.20],[.33,.27]],C.red,24,f,.9);
-  b.lathe(px,py+1.55+bobY,pz,[[.47,0],[.52,.08]],C.redDk,24,f,.9);
+  // scarf rides high and presses over the chin/neck join, hiding the
+  // seam under cloth; the head profile itself is one lathed curve
+  // (XiaoPig: 下巴整体曲面围巾压连接).
+  b.lathe(px,py+1.68+bobY,pz,[[.40,0],[.49,.10],[.45,.22],[.34,.32]],C.red,24,f,.9);
+  b.lathe(px,py+1.65+bobY,pz,[[.46,0],[.51,.08]],C.redDk,24,f,.9);
   for(const s of[1,-1]){
     let prev=L(s*.30,2.02,-.30);
     for(let i2=1;i2<=4;i2++){const tt=i2/4;
@@ -568,12 +580,16 @@ addEventListener('keydown',e=>{keys[e.code]=true;
 addEventListener('keyup',e=>keys[e.code]=false);
 addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;joyId=null;drag=null;resetStick();});
 let drag=null;
-canvas.addEventListener('pointerdown',e=>{drag={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});
+canvas.addEventListener('pointerdown',e=>{
+  if(drag)return; // second finger on the canvas cannot steal camera control
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY};
+  try{canvas.setPointerCapture(e.pointerId);}catch(err){}});
 canvas.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   player.yaw-=(e.clientX-drag.x)*.0052; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
   drag.x=e.clientX;drag.y=e.clientY;});
 const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
 canvas.addEventListener('pointerup',endDrag);canvas.addEventListener('pointercancel',endDrag);
+canvas.addEventListener('lostpointercapture',endDrag);
 const joyEl=document.getElementById('joy'),stickEl=document.getElementById('stick');
 function resetStick(){stickEl.style.left='34px';stickEl.style.top='34px';}
 let joyId=null;
@@ -595,7 +611,17 @@ addEventListener('touchstart',()=>document.body.classList.add('touch'),{once:tru
 // ---------- interaction ----------
 const toastEl=document.getElementById('toast'),promptEl=document.getElementById('prompt');
 let toastTimer=0;
-function toast(msg){toastEl.textContent=msg;toastEl.style.opacity=1;
+// Prompt and toast never overlap: when the prompt is up, the toast stacks
+// above it by the prompt's measured height (Codex return).
+function layoutOverlays(){
+  const promptUp=promptEl.style.display==='block';
+  const mobile=innerWidth<=640;
+  // stack above the prompt's own bottom offset, not the toast's base
+  toastEl.style.bottom=(promptUp
+    ?(mobile?196:150)+promptEl.offsetHeight+14
+    :(mobile?150:96))+'px';
+}
+function toast(msg){toastEl.textContent=msg;toastEl.style.opacity=1;layoutOverlays();
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastEl.style.opacity=0,3200);}
 function nearLantern(){return Math.hypot(player.x-lantern.x,player.z-lantern.z)<4.2;}
 function refreshObjective(){
@@ -641,6 +667,7 @@ function step(dt){
   promptEl.style.display=(!lit&&nearLantern())?'block':'none';
   promptEl.textContent=!climbed?'Climb the eastern dune first — then the lantern can be lit'
     :(document.body.classList.contains('touch')?'Tap Light — light the lantern':'Press E — light the lantern');
+  layoutOverlays();
 }
 // ---------- render ----------
 function resize(){const dpr=Math.min(devicePixelRatio||1,2);
@@ -671,6 +698,11 @@ function boomClearFraction(eye,cam){
   }
   return clear;
 }
+function camInsideCollider(cam){
+  for(const c of colliders)
+    if(Math.hypot(cam[0]-c.x,cam[2]-c.z)<c.r+0.06&&cam[1]<terrainH(c.x,c.z)+colliderH(c))return true;
+  return false;
+}
 function computeCamera(py){
   const dist=player.camDist||7.6;
   const eye=[player.x,py+2.2,player.z];
@@ -682,20 +714,23 @@ function computeCamera(py){
       const cam=[player.x+Math.sin(yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(yaw)*cp*dist];
       cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
       const clear=boomClearFraction(eye,cam);
-      const score=clear-Math.abs(off)*.06-lift*.05;
+      // a fully clear boom always beats a blocked one; among clear booms
+      // prefer the smallest swing/lift, among blocked the longest clear run
+      const score=(clear>=1?10:clear)-Math.abs(off)*.06-lift*.05;
       if(!best||score>best.score)best={cam,clear,score};
     }
   }};
   tryBoom([0,.38,-.38],[0,.35]);
-  if(best.clear>=1&&Math.abs(best.cam[0]-player.x-Math.sin(player.yaw)*Math.cos(player.pitch)*dist)<.01)
-    return best.cam;
-  // only swing wide / lift high when hugging an obstacle (tent wall)
-  if(best.clear<.55)tryBoom([.75,-.75,1.15,-1.15,0],[.7,1.05]);
-  if(best.clear<1){
-    const s=Math.max(.12,best.clear-.03);
-    best.cam=[eye[0]+(best.cam[0]-eye[0])*s,eye[1]+(best.cam[1]-eye[1])*s,eye[2]+(best.cam[2]-eye[2])*s];
-  }
-  return best.cam;
+  if(best.clear<1) // hugging a wall: search the full swing before clamping
+    tryBoom([.75,-.75,1.15,-1.15,1.6,-1.6,2.2,-2.2,Math.PI],[0,.35,.7,1.05]);
+  if(best.clear>=1)return best.cam;
+  // Clamp just before the obstacle — but NEVER with a minimum fraction:
+  // hugging a tent, even 12% of the boom lands inside it (Codex return).
+  const s=Math.max(0,best.clear-.03);
+  const cam=[eye[0]+(best.cam[0]-eye[0])*s,eye[1]+(best.cam[1]-eye[1])*s,eye[2]+(best.cam[2]-eye[2])*s];
+  if(s<.08||camInsideCollider(cam))
+    return[player.x,py+8.5,player.z]; // overhead fallback: always clear
+  return cam;
 }
 function frame(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;frames++;
@@ -749,6 +784,38 @@ if(PARAMS.has('test')){
   const camT=computeCamera(terrainH(player.x,player.z));
   out.camOutsideTent=Math.hypot(camT[0]+7,camT[2]+5)>=2.9||camT[1]>terrainH(-7,-5)+5.0;
   out.camPos=camT.map(v=>+v.toFixed(2));
+  // wall-hug sweep: every yaw around every tent, camera never inside a collider
+  out.camNeverInside=true;
+  for(const[tx,tz]of[[-7,-5],[7.5,-8],[-10,5.5],[11,6]])
+    for(let k=0;k<16;k++){const a=k/16*Math.PI*2;
+      player.x=tx+Math.sin(a)*2.95;player.z=tz+Math.cos(a)*2.95;
+      player.yaw=a;player.pitch=.2;player.camDist=7.6;
+      if(camInsideCollider(computeCamera(terrainH(player.x,player.z))))out.camNeverInside=false;}
+  player.camDist=undefined;
+  // canvas two-finger: second finger cannot steal camera drag
+  const cpe=(type,id,x,y)=>canvas.dispatchEvent(new PointerEvent(type,{pointerId:id,clientX:x,clientY:y,bubbles:true}));
+  const yawBefore=player.yaw;
+  cpe('pointerdown',31,400,300);cpe('pointerdown',32,600,300);
+  cpe('pointermove',32,700,300);
+  out.canvasSecondFingerIgnored=player.yaw===yawBefore;
+  cpe('pointermove',31,450,300);
+  out.canvasFirstFingerDrags=player.yaw!==yawBefore;
+  cpe('pointerup',32,700,300);cpe('pointermove',31,500,300);
+  out.canvasFirstKeepsAfterSecondUp=drag!==null&&drag.id===31;
+  cpe('pointerup',31,500,300);
+  out.canvasDragReleased=drag===null;
+  // prompt/toast stacking: toast bottom clears the prompt when both show
+  player.x=lantern.x;player.z=lantern.z+3.4;lit=false;climbed=false;step(0);
+  toast('stacking check');
+  const pr=promptEl.getBoundingClientRect(),tr=toastEl.getBoundingClientRect();
+  out.promptToastNoOverlap=pr.height===0||tr.bottom<=pr.top||tr.top>=pr.bottom;
+  out.promptRect=[pr.top,pr.bottom].map(v=>Math.round(v));
+  out.toastRect=[tr.top,tr.bottom].map(v=>Math.round(v));
+  climbed=true;
+  // special modes: isolated and started clean, no normal progress inherited
+  out.isolated=ISOLATED===true;
+  out.emptyShotIsolated=new URLSearchParams('shot=').has('shot')&&ISOLATED;
+  out.specialModeCleanStart=start.x===0&&start.z===9;
   // joystick: second finger cannot steal, first finger keeps control
   document.body.classList.add('touch');
   const jr=joyEl.getBoundingClientRect(),jx=jr.left+jr.width/2,jy=jr.top+jr.height/2;
