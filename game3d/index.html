@@ -144,15 +144,19 @@ Builder.prototype.tube=function(a,b,r1,r2,col,seg=9){
 Builder.prototype.lathe=function(cx,cy,cz,profile,col,seg=28,rotY=0,scaleZ=1,stripe=null){
   const P=(pr,j)=>{const t=j/seg*Math.PI*2+rotY;
     return[cx+Math.cos(t)*pr[0],cy+pr[1],cz+Math.sin(t)*pr[0]*scaleZ];};
-  const Nrm=(pr,j,pr2)=>{const t=j/seg*Math.PI*2+rotY;
-    const slope=pr2?(pr[0]-pr2[0])/Math.max(.001,Math.abs(pr2[1]-pr[1])):0;
-    let nx=Math.cos(t),ny=clamp(slope,-1.2,1.2),nz=Math.sin(t)/scaleZ;
+  // central-difference profile normals: the same vertex gets the same normal
+  // from both neighbouring bands, so lathed forms shade smoothly with no
+  // horizontal striping (important for the head/neck profile).
+  const Nrm=(idx,j)=>{const t=j/seg*Math.PI*2+rotY;
+    const a=profile[Math.max(0,idx-1)],c2=profile[Math.min(profile.length-1,idx+1)];
+    const dr=c2[0]-a[0],dy=Math.max(.001,c2[1]-a[1]);
+    let nx=Math.cos(t),ny=clamp(-dr/dy,-1.6,1.6),nz=Math.sin(t)/scaleZ;
     const l=Math.hypot(nx,ny,nz)||1;return[nx/l,ny/l,nz/l];};
   for(let i=0;i<profile.length-1;i++)for(let j=0;j<seg;j++){
     const c=stripe?(j%2?stripe:col):col;
     const A=P(profile[i],j),B=P(profile[i],j+1),Cc=P(profile[i+1],j+1),D=P(profile[i+1],j);
-    this.triN(A,Nrm(profile[i],j,profile[i+1]),B,Nrm(profile[i],j+1,profile[i+1]),Cc,Nrm(profile[i+1],j+1,profile[i]),c);
-    this.triN(A,Nrm(profile[i],j,profile[i+1]),Cc,Nrm(profile[i+1],j+1,profile[i]),D,Nrm(profile[i+1],j,profile[i]),c);}
+    this.triN(A,Nrm(i,j),B,Nrm(i,j+1),Cc,Nrm(i+1,j+1),c);
+    this.triN(A,Nrm(i,j),Cc,Nrm(i+1,j+1),D,Nrm(i+1,j),c);}
 };
 // flattened dark ellipse = soft contact shadow / AO blob
 Builder.prototype.shadow=function(cx,cz,rx,rz,rot=0){
@@ -404,31 +408,48 @@ function buildDynamic(t){
   }
   b.diamond(L(0,1.70,.44),.19,C.gem,f);
   b.diamond(L(0,1.44,.47),.09,C.gold,f);
-  // head: softer oval face, gentle jaw, no protruding cheek balls
-  ballL(0,2.36,0,.40,.45,.38,C.skin);
-  ballL(0,2.08,.08,.28,.22,.27,C.skin);
+  // head + neck as ONE lathed profile: neck flows into chin, jaw and cheeks
+  // with no separate chin ball, so nothing looks snapped or glued on.
+  const headProfile=[[.195,1.62],[.20,1.78],[.215,1.90],[.285,2.00],[.35,2.11],
+    [.385,2.24],[.405,2.38],[.405,2.50],[.375,2.62],[.30,2.73],[.17,2.82],[.02,2.87]];
+  b.lathe(px,py+bobY,pz,headProfile,C.skin,34,f,.88);
+  ballL(.39,2.34,-.01,.04,.075,.06,C.skin);ballL(-.39,2.34,-.01,.04,.075,.06,C.skin); // ears
   // hair: slim side locks tucked behind cheeks, not a helmet
-  ballL(.39,2.38,-.10,.11,.30,.24,C.hair);ballL(-.39,2.38,-.10,.11,.30,.24,C.hair);
-  ballL(0,2.56,-.24,.38,.30,.26,C.hair);
-  for(const s of[1,-1])b.tube(L(s*.36,2.58,.10),L(s*.40,2.18,-.02),.055,.04,C.hair,7);
-  // almond eyes: modest white, warm iris, soft upper lid, gentle brows
+  ballL(.385,2.44,-.16,.085,.25,.19,C.hair);ballL(-.385,2.44,-.16,.085,.25,.19,C.hair);
+  ballL(0,2.60,-.23,.37,.27,.24,C.hair);
+  for(const s of[1,-1])b.tube(L(s*.35,2.60,.08),L(s*.39,2.24,-.04),.05,.036,C.hair,7);
+  // expressive almond eyes, C11-style: layered white / iris / pupil, two
+  // highlights, a skin upper lid, a tapered lash line with an outer wing,
+  // and a whisper-thin lower lid line so the eye sits IN the face.
   for(const s of[1,-1]){
-    ballL(s*.16,2.42,.345,.105,.085,.055,C.white);
-    ballL(s*.16,2.42,.385,.062,.068,.04,[.42,.23,.11]);
-    ballL(s*.16,2.42,.415,.034,.042,.025,C.hair);
-    ballL(s*.14,2.47,.435,.018,.022,.012,C.white);
-    ballL(s*.16,2.50,.35,.11,.035,.045,C.skin);                                 // upper lid
-    b.tube(L(s*.06,2.50,.385),L(s*.16,2.535,.40),.020,.017,C.hair,6);
-    b.tube(L(s*.16,2.535,.40),L(s*.27,2.49,.36),.017,.010,C.hair,6);
-    b.tube(L(s*.06,2.66,.35),L(s*.16,2.69,.37),.022,.020,C.hair,6);             // brow, soft arc
-    b.tube(L(s*.16,2.69,.37),L(s*.27,2.67,.33),.020,.012,C.hair,6);
-    ballL(s*.26,2.23,.29,.085,.032,.014,[.87,.60,.48]);                         // flush blush
-    ballL(s*.43,2.24,.02,.055,.055,.055,C.gold);
-    b.diamond(L(s*.43,2.06,.02),.10,C.gem,f);
+    ballL(s*.155,2.43,.315,.142,.088,.05,C.white);                              // almond white, wider than tall
+    ballL(s*.155,2.43,.350,.078,.066,.038,[.45,.25,.12]);                       // warm iris
+    ballL(s*.155,2.432,.378,.042,.040,.026,C.hair);                             // pupil
+    ballL(s*.13,2.47,.398,.020,.024,.014,C.white);                              // main highlight
+    ballL(s*.18,2.40,.392,.010,.012,.009,[1,.92,.80]);                          // lower sparkle
+    ballL(s*.155,2.505,.322,.14,.038,.042,C.skin);                              // upper lid
+    b.tube(L(s*.035,2.465,.345),L(s*.115,2.518,.372),.021,.019,C.hair,6);       // lash line
+    b.tube(L(s*.115,2.518,.372),L(s*.22,2.515,.348),.019,.016,C.hair,6);
+    b.tube(L(s*.22,2.515,.348),L(s*.30,2.492,.298),.016,.007,C.hair,6);         // outer wing
+    b.tube(L(s*.065,2.368,.345),L(s*.155,2.35,.360),.008,.008,[.55,.36,.26],5); // lower lid
+    b.tube(L(s*.155,2.35,.360),L(s*.245,2.372,.322),.008,.006,[.55,.36,.26],5);
+    b.tube(L(s*.06,2.678,.332),L(s*.15,2.698,.35),.021,.019,C.hair,6);          // brow, gentle arc
+    b.tube(L(s*.15,2.698,.35),L(s*.255,2.682,.31),.019,.010,C.hair,6);
+    // blush: two near-skin tones, paper-thin and flush, so it reads as a
+    // warm flush on the cheek rather than a sticker.
+    ballL(s*.26,2.235,.252,.12,.05,.010,[.755,.495,.378]);
+    ballL(s*.255,2.24,.260,.078,.032,.009,[.778,.518,.40]);
+    ballL(s*.425,2.22,.02,.052,.052,.052,C.gold);
+    b.diamond(L(s*.425,2.05,.02),.095,C.gem,f);
   }
-  ballL(0,2.27,.385,.042,.065,.055,C.skinHi);                                   // small nose
-  ballL(0,2.10,.36,.115,.034,.03,[.70,.32,.30]);                                // lips
-  ballL(0,2.125,.375,.085,.018,.022,[.82,.44,.38]);
+  // nose: a soft bridge shading into a small rounded tip, barely proud
+  b.tube(L(0,2.40,.34),L(0,2.315,.355),.022,.030,C.skinHi,7);
+  ballL(0,2.30,.355,.038,.034,.034,C.skinHi);
+  // lips: muted rose, thin and flush with the chin curve, soft centre line
+  ballL(0,2.15,.322,.112,.028,.017,[.705,.385,.355]);
+  ballL(0,2.126,.320,.092,.026,.017,[.745,.43,.39]);
+  b.tube(L(-.062,2.14,.334),L(0,2.136,.34),.006,.006,[.56,.33,.30],5);
+  b.tube(L(0,2.136,.34),L(.062,2.14,.334),.006,.006,[.56,.33,.30],5);
 
   // red turban: stacked wraps, gold band, front gem
   ballL(0,2.88,-.05,.46,.30,.44,C.red);
@@ -438,9 +459,10 @@ function buildDynamic(t){
   b.lathe(px,py+2.62+bobY,pz,[[.455,0],[.46,.06]],C.gold,26,f,.92);
   b.diamond(L(0,2.79,.43),.14,C.gem,f);
   b.diamond(L(0,2.79,.47),.075,[.35,.92,.86],f);
-  // scarf sits lower and slimmer so the chin and neck read clearly
-  b.lathe(px,py+1.66+bobY,pz,[[.40,0],[.48,.10],[.42,.20],[.34,.26]],C.red,24,f,.9);
-  b.lathe(px,py+1.63+bobY,pz,[[.45,0],[.50,.08]],C.redDk,24,f,.9);
+  // scarf sits low on the shoulders so a smooth length of neck shows
+  // between scarf and chin — the join reads as one continuous form.
+  b.lathe(px,py+1.58+bobY,pz,[[.42,0],[.50,.10],[.44,.20],[.33,.27]],C.red,24,f,.9);
+  b.lathe(px,py+1.55+bobY,pz,[[.47,0],[.52,.08]],C.redDk,24,f,.9);
   for(const s of[1,-1]){
     let prev=L(s*.30,2.02,-.30);
     for(let i2=1;i2<=4;i2++){const tt=i2/4;
