@@ -789,14 +789,18 @@ function drawMap(t){
  ctx.font=((mw<640?12:15)*fs)+'px Georgia';ctx.fillStyle='#96603a';
  ctx.fillText(mw<640?'— the three oases —':'— the three oases, and every kind road between —',mx+mw/2,my+68*fs);
  ctx.textAlign='left';
- const mapH=mh*.60,ox=mx+mw*.07,oy=my+84*fs,sw=mw*.86/WORLD.w,sh=mapH/WORLD.h;
+ const compact=mh<420;
+ const mapH=mh*(compact?.50:.60),ox=mx+mw*.07,oy=my+(compact?64:84)*fs,sw=mw*.86/WORLD.w,sh=mapH/WORLD.h;
  const MP=p=>[ox+p.x*sw,oy+p.y*sh];
  // caravan track
  ctx.strokeStyle='rgba(140,90,50,.75)';ctx.lineWidth=3;ctx.setLineDash([7,8]);ctx.beginPath();
  [places[0],places[1],places[3],places[2],places[4],places[0]].forEach((p,i)=>{const s=MP(p);i?ctx.lineTo(s[0],s[1]):ctx.moveTo(s[0],s[1]);});
  ctx.stroke();ctx.setLineDash([]);
- // opal gems under place markers/labels so a gem never covers a place name
- opals.forEach(o=>{if(!o.got){const s=MP(o);circ(s[0],s[1],5.4,'#f2a81e');circ(s[0]-1.6,s[1]-1.6,1.8,'#fff3b0');}});
+ // Place labels first, remembering their rects: opal gems and the player
+ // marker are drawn AFTER labels but nudged clear of every label rect
+ // (with a leader line to the true spot), so all 12 gems stay visible
+ // and no marker ever sits on a place name (Codex return: 6/12 hidden).
+ const labelRects=[];
  places.forEach(p=>{const s=MP(p);
   if(p.gate){ell(s[0],s[1],34,21,'rgba(110,190,110,.75)');ell(s[0],s[1],20,12,'#37b8c8');}
   circ(s[0],s[1],15,'#8a4a24');ctx.fillStyle='#ffe9a8';ctx.font='15px Georgia';ctx.textAlign='center';
@@ -805,18 +809,46 @@ function drawMap(t){
    diamond(s[0]+24,s[1]-14,9,awake?'#159a94':'rgba(255,252,240,.95)');
    if(!awake){ctx.strokeStyle='#8a5a2c';ctx.lineWidth=1.8;ctx.beginPath();
     ctx.moveTo(s[0]+24,s[1]-23);ctx.lineTo(s[0]+29.6,s[1]-14);ctx.lineTo(s[0]+24,s[1]-5);ctx.lineTo(s[0]+18.4,s[1]-14);ctx.closePath();ctx.stroke();}}
-  ctx.font='bold '+(17*fs)+'px Georgia';
+  ctx.font='bold '+((compact?14.5:17)*fs)+'px Georgia';
   const tw=ctx.measureText(p.name).width;
-  // clamp labels inside the parchment on narrow screens
-  const lx=clamp(s[0],mx+tw/2+14,mx+mw-tw/2-14),ly2=Math.max(s[1],my+118);
-  rr(lx-tw/2-9,ly2-44,tw+18,26,8,'rgba(255,248,230,.94)');
-  ctx.fillStyle='#5c3418';ctx.textAlign='center';ctx.fillText(p.name,lx,ly2-26);ctx.textAlign='left';
+  // clamp labels inside the parchment on narrow screens; compact
+  // landscape labels sit closer/smaller so they stop covering each other
+  const lx=clamp(s[0],mx+tw/2+14,mx+mw-tw/2-14),ly2=Math.max(s[1],my+(compact?86:118));
+  const lOff=compact?30:44,lH=compact?19:26;
+  rr(lx-tw/2-7,ly2-lOff,tw+14,lH,8,'rgba(255,248,230,.94)');
+  labelRects.push({x:lx-tw/2-7,y:ly2-lOff,w:tw+14,h:lH});
+  ctx.fillStyle='#5c3418';ctx.textAlign='center';ctx.fillText(p.name,lx,ly2-lOff+lH-6);ctx.textAlign='left';
  });
- const near=nearestOpal();
- if(near){const s=MP(near);diamond(s[0],s[1]-20,9,'#e8833a');}
- const ps=MP(player);
- circStroke(ps[0],ps[1],17,'#8a4a24',2.6);
- poly([[ps[0],ps[1]-13],[ps[0]+9,ps[1]+9],[ps[0]-9,ps[1]+9]],'#0d7a7a');
+ // spiral-search a clear spot for a marker of radius r near (x,y):
+ // clear of label rects, place markers and already-placed markers
+ const placed=[];
+ const clearSpot=(x,y,r)=>{
+  const hit=(cx,cy)=>{
+   if(cx<mx+r+4||cx>mx+mw-r-4||cy<my+58*fs||cy>my+mh*.70)return true;
+   for(const L of labelRects)if(cx>L.x-r-2&&cx<L.x+L.w+r+2&&cy>L.y-r-2&&cy<L.y+L.h+r+2)return true;
+   for(const p of places){const s=MP(p);if(Math.hypot(cx-s[0],cy-s[1])<r+17)return true;}
+   for(const q of placed)if(Math.hypot(cx-q[0],cy-q[1])<r+q[2]+3)return true;
+   return false;};
+  if(!hit(x,y))return[x,y];
+  for(let rad=10;rad<=90;rad+=8)for(let a=0;a<16;a++){
+   const cx=x+Math.cos(a/16*TAU)*rad,cy=y+Math.sin(a/16*TAU)*rad*.8;
+   if(!hit(cx,cy))return[cx,cy];}
+  return[x,y];};
+ const leader=(from,to)=>{if(Math.hypot(from[0]-to[0],from[1]-to[1])>7){
+  ctx.strokeStyle='rgba(138,74,36,.65)';ctx.lineWidth=1.6;ctx.setLineDash([3,3]);
+  ctx.beginPath();ctx.moveTo(from[0],from[1]);ctx.lineTo(to[0],to[1]);ctx.stroke();ctx.setLineDash([]);
+  circ(from[0],from[1],2.2,'#8a4a24');}};
+ const near=nearestOpal();let nearSpot=null;
+ opals.forEach(o=>{if(o.got)return;const s=MP(o),g=clearSpot(s[0],s[1],7);
+  placed.push([g[0],g[1],7]);leader(s,g);
+  circStroke(g[0],g[1],7,'#8a4a24',2);circ(g[0],g[1],5.6,'#f2a81e');circ(g[0]-1.8,g[1]-1.8,1.9,'#fff3b0');
+  if(o===near)nearSpot=g;});
+ if(nearSpot)diamond(nearSpot[0],nearSpot[1]-17,8,'#e8833a');
+ const ps0=MP(player),ps=clearSpot(ps0[0],ps0[1],15);
+ leader(ps0,ps);
+ circ(ps[0],ps[1],15,'rgba(255,248,230,.92)');
+ circStroke(ps[0],ps[1],15,'#8a4a24',2.6);
+ poly([[ps[0],ps[1]-11],[ps[0]+8,ps[1]+8],[ps[0]-8,ps[1]+8]],'#0d7a7a');
  // compass
  // portrait: compass top-left so it never covers the centred title;
  // landscape/desktop: right side, clear of the ✕ Close button
@@ -825,24 +857,27 @@ function drawMap(t){
  poly([[cx,cy-cr*.8],[cx+cr*.25,cy],[cx,cy+cr*.8],[cx-cr*.25,cy]],'#c2541d');
  ctx.fillStyle='#7a3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('N',cx+cr+6,cy+7);
  // lower band: legend left, journey notes right, progress strip bottom
- const ly=my+mh*.705;
- rr(mx+26,ly,mw*.44,mh*.20,14,'rgba(255,248,230,.92)');
+ const ly=my+mh*(compact?.685:.705),bandH=mh*(compact?.235:.20);
+ rr(mx+26,ly,mw*.44,bandH,14,'rgba(255,248,230,.92)');
  ctx.strokeStyle='#c49a5e';ctx.lineWidth=2;ctx.stroke();
  ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Legend',mx+30,ly+32*fs);
  ctx.font=((mw<640?12.5:15.5)*fs)+'px Georgia';
  const leg=mw<640?[['✦','tracked'],['◆','awake'],['◇','asleep'],['●','opal'],['▲','you'],['- -','track']]
   :[['✦','tracked Sun Opal'],['◆','gate awake'],['◇','gate asleep'],['●','Sun Opal'],['▲','you'],['- -','caravan track']];
  // row height fits inside the lower band even in short landscape phones
- const rowH=Math.min(25*fs,(mh*.20-46*fs)/2.6);
+ const rowH=Math.min(25*fs,(bandH-46*fs)/2.6);
  leg.forEach((L,i)=>{const col=i%2,row=Math.floor(i/2);
   ctx.fillStyle='#b96a2e';ctx.fillText(L[0],mx+30+col*mw*.21,ly+54*fs+row*rowH);
   ctx.fillStyle='#5c3418';ctx.fillText(L[1],mx+56+col*mw*.21,ly+54*fs+row*rowH);});
  const nx=mx+mw*.505;
- rr(nx,ly,mw*.465,mh*.20,14,'rgba(255,248,230,.92)');ctx.stroke();
+ rr(nx,ly,mw*.465,bandH,14,'rgba(255,248,230,.92)');ctx.stroke();
  ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Journey notes',nx+16,ly+32*fs);
  ctx.font=((mw<640?12.5:15.5)*fs)+'px Georgia';
  const awakeN=gates.filter(g=>g.awake).length,gotN=opals.filter(o=>o.got).length;
- const notes=mw<640?[
+ const notes=compact?[
+  '💧 Gates '+awakeN+'/3 · ✦ Opals '+gotN+'/12',
+  '✿ Quests '+sides.filter(s=>s.state===2).length+'/3'+(near?' · ➤ opal '+Math.round(dist(player.x,player.y,near.x,near.y))+' m':''),
+  '≋ Dash through sand devils!']:mw<640?[
   '💧 Gates '+awakeN+'/3 · ✦ Opals '+gotN+'/12',
   '✿ Quests done: '+sides.filter(s=>s.state===2).length+'/3',
   near?('➤ Nearest opal: '+Math.round(dist(player.x,player.y,near.x,near.y))+' m'):'🧭 Every opal found!',
@@ -851,7 +886,7 @@ function drawMap(t){
   '✿ Side quests done: '+sides.filter(s=>s.state===2).length+' / 3',
   near?('➤ Nearest opal: '+Math.round(dist(player.x,player.y,near.x,near.y))+' m away'):'🧭 Every opal found!',
   '≋ Sand devils roam the open flats — dash through!'];
- const noteRowH=Math.min(23*fs,(mh*.20-46*fs)/3.8);
+ const noteRowH=Math.min(23*fs,(bandH-46*fs)/(compact?2.8:3.8));
  notes.forEach((n,i)=>ctx.fillText(n,nx+16,ly+54*fs+i*noteRowH));
  // progress strip
  const py2=my+mh-24;
@@ -1046,21 +1081,25 @@ document.getElementById('begin').onclick=()=>begin();
  };
 })();
 document.getElementById('keep').onclick=()=>{document.getElementById('win').style.display='none';over=false;clearInput();saveGame();};
-// P0 multi-touch: each button tracks its own pointerId, independent of joystick finger
+// P0 multi-touch: each button tracks its own pointerId, independent of joystick finger.
+// Registry of owning-pointer release handlers, so a page-level
+// pointerup/pointercancel can finish cleanup when setPointerCapture
+// never took effect and the release lands off-element (Codex return).
+const pointerEnds=new Map();
 function bindButton(id,down,up){
  const el=document.getElementById(id);let epoch=-1,activeId=null;
  el.addEventListener('pointerdown',e=>{e.preventDefault();
   if(epoch!==input.epoch){epoch=input.epoch;activeId=null;} // stale hold from before a clear
   if(activeId!==null)return; // second finger on same button never takes over
   activeId=e.pointerId;epoch=input.epoch;
-  input.btnIds.add(e.pointerId);
+  input.btnIds.add(e.pointerId);pointerEnds.set(e.pointerId,end);
   try{el.setPointerCapture(e.pointerId);}catch(err){}down(e.pointerId);});
  // Only the owning pointer ends it: a second finger lifting, or a stale
  // pointer from before a blur/rotation clear, changes nothing. Capture
  // can be lost without up/cancel (browser gesture) — treat as release so
  // a held Dash never sticks on and re-dashes forever.
  const end=e=>{if(epoch!==input.epoch||e.pointerId!==activeId)return;
-  activeId=null;epoch=-1;
+  activeId=null;epoch=-1;pointerEnds.delete(e.pointerId);
   input.btnIds.delete(e.pointerId);if(up)up(e.pointerId);};
  el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
  el.addEventListener('lostpointercapture',end);
@@ -1084,18 +1123,29 @@ bindButton('bdash',pid=>{input.dash=true;input.dashId=pid;tryDash(input.x||joyVe
   joyVec={x:dx/38,y:dy/38};}
  joy.addEventListener('pointerdown',e=>{e.preventDefault();
   if(id!==null)return; // a second finger never steals the joystick
-  id=e.pointerId;epoch=input.epoch;input.joyId=id;
+  id=e.pointerId;epoch=input.epoch;input.joyId=id;pointerEnds.set(id,end);
   try{joy.setPointerCapture(id);}catch(err){}set(e);});
  joy.addEventListener('pointermove',e=>{if(e.pointerId===id&&epoch===input.epoch){e.preventDefault();set(e);}});
  // belt-and-braces for older mobile browsers: stop scroll/zoom stealing the drag
  joy.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
  joy.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
- const end=e=>{if(e.pointerId===id&&epoch===input.epoch){id=null;epoch=-1;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
+ const end=e=>{if(e.pointerId===id&&epoch===input.epoch){id=null;epoch=-1;input.joyId=null;pointerEnds.delete(e.pointerId);joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
  joy.addEventListener('pointerup',end);joy.addEventListener('pointercancel',end);
  // Capture can be lost without up/cancel (browser gesture, element
  // change): treat it as release so movement never sticks on.
  joy.addEventListener('lostpointercapture',end);
 })();
+// Page-level release fallback: if capture never took effect, the owning
+// finger's pointerup/pointercancel lands off-element and the control
+// never hears it — Dash/joystick would stick. Route it to the owning
+// control's release handler; other fingers are untouched.
+const pageRelease=e=>{const f=pointerEnds.get(e.pointerId);if(f)f(e);
+ if(input.dashId===e.pointerId){input.dash=false;input.dashId=null;}
+ if(input.joyId===e.pointerId){input.joyId=null;joyVec={x:0,y:0};
+  if(input.resetJoy)input.resetJoy();
+  const st=document.getElementById('stick');if(st){st.style.left='32px';st.style.top='32px';}}};
+addEventListener('pointerup',pageRelease);
+addEventListener('pointercancel',pageRelease);
 // ---------- shot presets (screenshot composition) ----------
 function applyShot(){
  if(!shot)return;
@@ -1258,6 +1308,21 @@ function runTest(){
  dashEl.dispatchEvent(pe('pointerdown',43,0,0));
  dashEl.dispatchEvent(pe('pointercancel',43,0,0));
  log.push('dashCancelClears='+(input.dash===false&&input.dashId===null));
+ // capture never took effect: release lands on the page, not the element
+ dashEl.dispatchEvent(pe('pointerdown',51,0,0));
+ dispatchEvent(pe('pointerup',51,0,0));
+ const dashPageClears=(input.dash===false&&input.dashId===null);
+ dashEl.dispatchEvent(pe('pointerdown',52,0,0));
+ log.push('dashPageReleaseClears='+dashPageClears,
+  'dashRepressAfterPageRelease='+(input.dash===true&&input.dashId===52));
+ dispatchEvent(pe('pointercancel',52,0,0));
+ joyEl.dispatchEvent(pe('pointerdown',53,jx,jy));
+ dispatchEvent(pe('pointerup',53,jx,jy));
+ const joyPageClears=(input.joyId===null&&joyVec.x===0&&joyVec.y===0);
+ joyEl.dispatchEvent(pe('pointerdown',54,jx,jy));
+ log.push('joyPageReleaseClears='+joyPageClears,
+  'joyRepressAfterPageRelease='+(input.joyId===54&&joyVec.x>.5));
+ dispatchEvent(pe('pointercancel',54,jx,jy));
  // mobile layout sanity: dash button + joystick exist with pointer handlers
  log.push('touchUI='+(!!document.getElementById('bdash')&&!!joyEl));
  const el=document.createElement('div');el.id='testlog';el.textContent='TEST '+log.join(' ');
