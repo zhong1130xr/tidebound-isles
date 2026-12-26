@@ -18,6 +18,16 @@
  body.touch #joy,body.touch #act{display:block}
  @media(max-width:640px){.hud{left:10px;top:10px}.hud h1{font-size:17px}.hud p{display:none}#objective{right:10px;top:10px;max-width:min(46vw,190px);font-size:12px;padding:8px 10px}#toast{bottom:150px;font-size:13px;padding:8px 12px}#prompt{bottom:196px;font-size:13px;padding:7px 12px}}
  @media(max-width:380px){#objective{max-width:42vw}.hud h1{font-size:15px}}
+ /* Short landscape (e.g. 568x320): keep prompt/toast in the free centre
+    strip between joystick and Light button, below the objective, so
+    they never cover the HUD text (Codex return). layoutOverlays()
+    mirrors these bottom offsets when stacking toast above prompt. */
+ @media(max-height:500px){.hud{left:10px;top:8px}.hud h1{font-size:15px}.hud p{display:none}
+  #objective{right:10px;top:8px;max-width:min(38vw,230px);font-size:11px;line-height:1.35;padding:7px 9px}
+  #prompt{bottom:16px;font-size:12px;padding:6px 12px;max-width:min(56vw,430px)}
+  #toast{bottom:64px;font-size:12px;padding:6px 12px;max-width:min(56vw,430px)}
+  #joy{width:96px;height:96px;left:14px;bottom:14px}#stick{left:27px;top:27px;width:42px;height:42px}
+  #act{width:68px;height:68px;right:16px;bottom:22px;font-size:13px}}
 </style></head><body>
 <canvas id="c"></canvas>
 <div class="hud"><h1>Ember Dunes · 3D</h1><p>WASD move · drag to look · E interact · Shift run</p></div>
@@ -161,15 +171,23 @@ Builder.prototype.tube=function(a,b,r1,r2,col,seg=9){
 };
 // lathe profile [[radius,height],...] around Y — bell tents, pots, lantern
 Builder.prototype.lathe=function(cx,cy,cz,profile,col,seg=28,rotY=0,scaleZ=1,stripe=null){
-  const P=(pr,j)=>{const t=j/seg*Math.PI*2+rotY;
-    return[cx+Math.cos(t)*pr[0],cy+pr[1],cz+Math.sin(t)*pr[0]*scaleZ];};
+  // Local ellipse (x = cos*r, z = sin*r*scaleZ) rotated into the world
+  // with the same convention as the player's L() transform, so an
+  // elliptical lathe (head, robe) turns WITH the character. The old
+  // version scaled world Z only: the head's long axis stayed fixed in
+  // world space and swallowed the facial features on a turn (Codex).
+  const cs=Math.cos(rotY),sn=Math.sin(rotY);
+  const P=(pr,j)=>{const t=j/seg*Math.PI*2;
+    const lx=Math.cos(t)*pr[0],lz=Math.sin(t)*pr[0]*scaleZ;
+    return[cx+lx*cs+lz*sn,cy+pr[1],cz-lx*sn+lz*cs];};
   // central-difference profile normals: the same vertex gets the same normal
   // from both neighbouring bands, so lathed forms shade smoothly with no
   // horizontal striping (important for the head/neck profile).
-  const Nrm=(idx,j)=>{const t=j/seg*Math.PI*2+rotY;
+  const Nrm=(idx,j)=>{const t=j/seg*Math.PI*2;
     const a=profile[Math.max(0,idx-1)],c2=profile[Math.min(profile.length-1,idx+1)];
     const dr=c2[0]-a[0],dy=Math.max(.001,c2[1]-a[1]);
-    let nx=Math.cos(t),ny=clamp(-dr/dy,-1.6,1.6),nz=Math.sin(t)/scaleZ;
+    const lx=Math.cos(t),lz=Math.sin(t)/scaleZ;
+    let nx=lx*cs+lz*sn,ny=clamp(-dr/dy,-1.6,1.6),nz=-lx*sn+lz*cs;
     const l=Math.hypot(nx,ny,nz)||1;return[nx/l,ny/l,nz/l];};
   for(let i=0;i<profile.length-1;i++)for(let j=0;j<seg;j++){
     const c=stripe?(j%2?stripe:col):col;
@@ -401,7 +419,9 @@ function buildDynamic(t){
   const bobY=Math.abs(Math.sin(player.bob))*.09*player.speed;
   const cs=Math.cos(f),sn=Math.sin(f);
   const L=(x,y,z)=>[px+x*cs+z*sn,py+y+bobY,pz-x*sn+z*cs];
-  const ballL=(x,y,z,rx,ry,rz,c)=>{const p=L(x,y,z);b.ball(p[0],p[1],p[2],rx,ry,rz,c,13,10,f);};
+  // ball() rotates ellipsoids the opposite way to L(), so pass -f:
+  // otherwise eye/blush ellipsoids twist across the face on a turn.
+  const ballL=(x,y,z,rx,ry,rz,c)=>{const p=L(x,y,z);b.ball(p[0],p[1],p[2],rx,ry,rz,c,13,10,-f);};
   const swing=Math.sin(player.bob)*.5*player.speed;
   // ---- Zahra, redesigned: big head, red turban, gold trim, flowing scarf ----
   // robe: bell skirt with fold ridges, torso, hem band with diamonds
@@ -433,10 +453,11 @@ function buildDynamic(t){
     [.385,2.24],[.405,2.38],[.405,2.50],[.375,2.62],[.30,2.73],[.17,2.82],[.02,2.87]];
   b.lathe(px,py+bobY,pz,headProfile,C.skin,34,f,.88);
   ballL(.39,2.34,-.01,.04,.075,.06,C.skin);ballL(-.39,2.34,-.01,.04,.075,.06,C.skin); // ears
-  // hair: slim side locks tucked behind cheeks, not a helmet
-  ballL(.39,2.44,-.26,.065,.24,.14,C.hair);ballL(-.39,2.44,-.26,.065,.24,.14,C.hair);
-  ballL(0,2.62,-.28,.36,.26,.20,C.hair);
-  for(const s of[1,-1])b.tube(L(s*.37,2.60,-.08),L(s*.41,2.26,-.18),.038,.028,C.hair,7);
+  // hair: slim side locks tucked well behind cheeks, not a helmet —
+  // kept back so a three-quarter turn never drags hair over the eyes
+  ballL(.40,2.44,-.30,.060,.24,.13,C.hair);ballL(-.40,2.44,-.30,.060,.24,.13,C.hair);
+  ballL(0,2.62,-.30,.36,.26,.20,C.hair);
+  for(const s of[1,-1])b.tube(L(s*.40,2.60,-.16),L(s*.43,2.26,-.26),.034,.025,C.hair,7);
   // expressive almond eyes, C11-style: layered white / iris / pupil, two
   // highlights, a skin upper lid, a tapered lash line with an outer wing,
   // and a whisper-thin lower lid line so the eye sits IN the face.
@@ -444,38 +465,42 @@ function buildDynamic(t){
     // eyes sit proud enough to read at a turn, but layered flat (thin rz)
     // so they never bulge like balls; a clear eyelid line caps each eye
     // (XiaoPig: 眼睛眼睑线; Codex: 转身五官遮挡眼部难辨).
-    ballL(s*.155,2.43,.318,.128,.068,.020,C.white);                             // almond white
-    ballL(s*.155,2.43,.336,.064,.054,.016,[.45,.25,.12]);                       // warm iris
-    ballL(s*.155,2.432,.350,.035,.033,.012,C.hair);                             // pupil
-    ballL(s*.13,2.47,.366,.017,.021,.008,C.white);                              // main highlight
-    ballL(s*.18,2.40,.362,.009,.011,.006,[1,.92,.80]);                          // lower sparkle
-    ballL(s*.155,2.505,.330,.134,.034,.028,C.skin);                             // upper lid
-    b.tube(L(s*.035,2.468,.350),L(s*.115,2.520,.368),.017,.015,C.hair,6);       // eyelid/lash line
-    b.tube(L(s*.115,2.520,.368),L(s*.22,2.518,.352),.015,.013,C.hair,6);
-    b.tube(L(s*.22,2.518,.352),L(s*.295,2.498,.316),.013,.006,C.hair,6);        // outer wing
-    b.tube(L(s*.065,2.372,.350),L(s*.155,2.356,.360),.007,.007,[.55,.36,.26],5); // lower lid
-    b.tube(L(s*.155,2.356,.360),L(s*.245,2.378,.332),.007,.005,[.55,.36,.26],5);
-    b.tube(L(s*.06,2.712,.340),L(s*.15,2.732,.356),.014,.012,C.hair,6);         // brow raised + thinner
-    b.tube(L(s*.15,2.732,.356),L(s*.255,2.716,.322),.012,.007,C.hair,6);
+    // features sit ~.02 prouder than before: at x=.155 the head surface
+    // is z=.329, so the old white (front .338) was nearly swallowed
+    ballL(s*.155,2.43,.338,.128,.068,.020,C.white);                             // almond white
+    ballL(s*.155,2.43,.355,.064,.054,.016,[.45,.25,.12]);                       // warm iris
+    ballL(s*.155,2.432,.368,.035,.033,.012,C.hair);                             // pupil
+    ballL(s*.13,2.47,.383,.017,.021,.008,C.white);                              // main highlight
+    ballL(s*.18,2.40,.379,.009,.011,.006,[1,.92,.80]);                          // lower sparkle
+    ballL(s*.155,2.505,.348,.134,.034,.026,C.skin);                             // upper lid
+    b.tube(L(s*.035,2.468,.368),L(s*.115,2.520,.385),.017,.015,C.hair,6);       // eyelid/lash line
+    b.tube(L(s*.115,2.520,.385),L(s*.22,2.518,.370),.015,.013,C.hair,6);
+    b.tube(L(s*.22,2.518,.370),L(s*.295,2.498,.334),.013,.006,C.hair,6);        // outer wing
+    b.tube(L(s*.065,2.372,.368),L(s*.155,2.356,.377),.007,.007,[.55,.36,.26],5); // lower lid
+    b.tube(L(s*.155,2.356,.377),L(s*.245,2.378,.350),.007,.005,[.55,.36,.26],5);
+    // brow below the turban's gold band (band front z=.42 at y2.62-2.68
+    // used to swallow the old brow at y2.71 entirely)
+    b.tube(L(s*.06,2.592,.352),L(s*.15,2.610,.366),.014,.012,C.hair,6);         // brow, thin + soft
+    b.tube(L(s*.15,2.610,.366),L(s*.255,2.596,.332),.012,.007,C.hair,6);
     // blush: four fading layers, widest faintest, so it晕开 into the cheek
     // with no hard edge (XiaoPig: 腮红渐变晕开).
-    ballL(s*.26,2.23,.272,.165,.075,.008,[.775,.525,.395]);
-    ballL(s*.258,2.233,.280,.128,.058,.008,[.785,.528,.392]);
-    ballL(s*.256,2.236,.287,.092,.042,.008,[.798,.532,.392]);
-    ballL(s*.254,2.238,.293,.058,.028,.008,[.812,.538,.396]);
+    ballL(s*.26,2.23,.288,.165,.075,.008,[.775,.525,.395]);
+    ballL(s*.258,2.233,.296,.128,.058,.008,[.785,.528,.392]);
+    ballL(s*.256,2.236,.303,.092,.042,.008,[.798,.532,.392]);
+    ballL(s*.254,2.238,.309,.058,.028,.008,[.812,.538,.396]);
     ballL(s*.425,2.22,.02,.052,.052,.052,C.gold);
     b.diamond(L(s*.425,2.05,.02),.095,C.gem,f);
   }
   // nose: a soft bridge shading into a small rounded tip, barely proud
-  b.tube(L(0,2.40,.34),L(0,2.315,.355),.022,.030,C.skinHi,7);
-  ballL(0,2.30,.355,.038,.034,.034,C.skinHi);
+  b.tube(L(0,2.40,.355),L(0,2.315,.370),.022,.030,C.skinHi,7);
+  ballL(0,2.30,.370,.038,.034,.034,C.skinHi);
   // mouth: one fine arc line following the chin curve, corners lifted —
   // no lip blobs (XiaoPig: 嘴细弧线).
-  b.tube(L(-.085,2.152,.322),L(-.04,2.132,.340),.009,.008,[.62,.35,.32],5);
-  b.tube(L(-.04,2.132,.340),L(0,2.128,.346),.008,.008,[.62,.35,.32],5);
-  b.tube(L(0,2.128,.346),L(.04,2.132,.340),.008,.008,[.62,.35,.32],5);
-  b.tube(L(.04,2.132,.340),L(.085,2.152,.322),.008,.009,[.62,.35,.32],5);
-  ballL(0,2.108,.330,.055,.014,.010,[.76,.46,.42]);                             // whisper of lower lip
+  b.tube(L(-.085,2.152,.338),L(-.04,2.132,.356),.009,.008,[.62,.35,.32],5);
+  b.tube(L(-.04,2.132,.356),L(0,2.128,.362),.008,.008,[.62,.35,.32],5);
+  b.tube(L(0,2.128,.362),L(.04,2.132,.356),.008,.008,[.62,.35,.32],5);
+  b.tube(L(.04,2.132,.356),L(.085,2.152,.338),.008,.009,[.62,.35,.32],5);
+  ballL(0,2.108,.346,.055,.014,.010,[.76,.46,.42]);                             // whisper of lower lip
 
   // red turban: stacked wraps, gold band, front gem
   ballL(0,2.88,-.05,.46,.30,.44,C.red);
@@ -510,7 +535,7 @@ function buildDynamic(t){
     const hp=wave?L(.82,2.68,.32):L(s*.60,.88,swing*s);
     b.tube(ha,hp,.13,.14,C.skin,9);                                             // wrist, bridges sleeve to palm
     b.ball(ha[0],ha[1],ha[2],.14,.14,.14,C.skin,11,8);
-    b.ball(hp[0],hp[1],hp[2],.16,.19,.10,C.skin,13,10,f);                       // palm
+    b.ball(hp[0],hp[1],hp[2],.16,.19,.10,C.skin,13,10,-f);                      // palm
     for(let fg=0;fg<4;fg++){                                                    // short, thick, rounded fingers
       const off=(fg-1.5)*.068, len=.15-Math.abs(fg-1.5)*.022;
       // finger bases start INSIDE the palm so no seam/gap shows at the knuckles
@@ -522,12 +547,12 @@ function buildDynamic(t){
     const thBase=wave?L(.72,2.62,.34):L(s*.54,.88,swing*s+.05);
     const thTip=wave?L(.56,2.80,.36):L(s*.42,.70,swing*s+.10);
     b.tube(thBase,thTip,.036,.028,C.skin,7);                                    // thumb
-    const ft=L(s*.26,.10,-swing*s*.85);b.ball(ft[0],ft[1],ft[2],.17,.11,.32,C.brown,10,7,f);
+    const ft=L(s*.26,.10,-swing*s*.85);b.ball(ft[0],ft[1],ft[2],.17,.11,.32,C.brown,10,7,-f);
     ballL(s*.26,.16,-swing*s*.85+.10,.15,.07,.18,C.gold);
   }
   ballL(.34,1.52,-.46,.34,.48,.24,C.rust);                                      // backpack
   ballL(.34,1.78,-.50,.30,.16,.20,C.gold);
-  b.shadow(px,pz,.95,.8,f);
+  b.shadow(px,pz,.95,.8,-f);
   // campfire flames (flickering layered cones of balls)
   const fl=1+Math.sin(t*11)*.16+Math.sin(t*23)*.08;
   b.ball(0,.75*fl,1,.52,.85*fl,.52,[.96,.45,.14],11,8);
@@ -565,6 +590,11 @@ function perspective(fov,asp,n,f){const t=1/Math.tan(fov/2);
 function lookAt(eye,center,up){
   let zx=eye[0]-center[0],zy=eye[1]-center[1],zz=eye[2]-center[2];
   let l=Math.hypot(zx,zy,zz)||1;zx/=l;zy/=l;zz/=l;
+  // P0 (Codex): the overhead fallback put the camera directly above the
+  // player, view direction parallel to up=[0,1,0]; the cross product
+  // vanished, the old `||1` left a zero basis vector, and the whole
+  // scene disappeared leaving sky + HUD. Pick a non-parallel up.
+  if(Math.abs(zy)>.999)up=[0,0,zy>0?-1:1];
   let xx=up[1]*zz-up[2]*zy,xy=up[2]*zx-up[0]*zz,xz=up[0]*zy-up[1]*zx;
   l=Math.hypot(xx,xy,xz)||1;xx/=l;xy/=l;xz/=l;
   const yx=zy*xz-zz*xy,yy=zz*xx-zx*xz,yz=zx*xy-zy*xx;
@@ -584,27 +614,34 @@ canvas.addEventListener('pointerdown',e=>{
   if(drag)return; // second finger on the canvas cannot steal camera control
   drag={id:e.pointerId,x:e.clientX,y:e.clientY};
   try{canvas.setPointerCapture(e.pointerId);}catch(err){}});
-canvas.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
+// Move/up live on window, not the canvas: if setPointerCapture fails
+// or is not yet effective, a release outside the element still ends
+// the drag instead of leaving it stuck (Codex: 捕获失败兜底).
+addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   player.yaw-=(e.clientX-drag.x)*.0052; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
   drag.x=e.clientX;drag.y=e.clientY;});
 const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
-canvas.addEventListener('pointerup',endDrag);canvas.addEventListener('pointercancel',endDrag);
+addEventListener('pointerup',endDrag);addEventListener('pointercancel',endDrag);
 canvas.addEventListener('lostpointercapture',endDrag);
 const joyEl=document.getElementById('joy'),stickEl=document.getElementById('stick');
-function resetStick(){stickEl.style.left='34px';stickEl.style.top='34px';}
+function stickHome(){const r=joyEl.getBoundingClientRect(),s=stickEl.getBoundingClientRect();
+  return[(r.width-s.width)/2,(r.height-s.height)/2];}
+function resetStick(){const[h,v]=stickHome();stickEl.style.left=h+'px';stickEl.style.top=v+'px';}
 let joyId=null;
 joyEl.addEventListener('pointerdown',e=>{
   if(joyId!==null)return;               // second finger cannot steal the stick
   joyId=e.pointerId;try{joyEl.setPointerCapture(e.pointerId);}catch(err){}
   joyMove(e);e.preventDefault();});
-joyEl.addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e);});
+// window-level move/up: capture-failure fallback, same as the canvas
+addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e);});
 const joyEnd=e=>{if(e.pointerId===joyId){joyId=null;joyVec.x=joyVec.y=0;resetStick();}};
-joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
+addEventListener('pointerup',joyEnd);addEventListener('pointercancel',joyEnd);
 joyEl.addEventListener('lostpointercapture',joyEnd);
 function joyMove(e){const r=joyEl.getBoundingClientRect();
   let dx=(e.clientX-(r.left+r.width/2))/(r.width/2),dy=(e.clientY-(r.top+r.height/2))/(r.height/2);
   const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l;}
-  joyVec.x=dx;joyVec.y=dy;stickEl.style.left=(34+dx*32)+'px';stickEl.style.top=(34+dy*32)+'px';}
+  joyVec.x=dx;joyVec.y=dy;const[h,v]=stickHome(),rad=r.width/2-stickEl.offsetWidth/2-2;
+  stickEl.style.left=(h+dx*rad)+'px';stickEl.style.top=(v+dy*rad)+'px';}
 document.getElementById('act').addEventListener('pointerdown',e=>{e.preventDefault();tryInteract();});
 if(matchMedia('(pointer:coarse)').matches)document.body.classList.add('touch');
 addEventListener('touchstart',()=>document.body.classList.add('touch'),{once:true,passive:true});
@@ -615,11 +652,14 @@ let toastTimer=0;
 // above it by the prompt's measured height (Codex return).
 function layoutOverlays(){
   const promptUp=promptEl.style.display==='block';
-  const mobile=innerWidth<=640;
-  // stack above the prompt's own bottom offset, not the toast's base
+  const mobile=innerWidth<=640,short=innerHeight<=500;
+  // bottom offsets mirror the CSS (incl. short-landscape strip);
+  // toast stacks above the prompt's own offset + measured height
+  const promptBottom=short?16:(mobile?196:150);
+  const toastBase=short?64:(mobile?150:96);
   toastEl.style.bottom=(promptUp
-    ?(mobile?196:150)+promptEl.offsetHeight+14
-    :(mobile?150:96))+'px';
+    ?promptBottom+promptEl.offsetHeight+10
+    :toastBase)+'px';
 }
 function toast(msg){toastEl.textContent=msg;toastEl.style.opacity=1;layoutOverlays();
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastEl.style.opacity=0,3200);}
@@ -692,6 +732,15 @@ function boomClearFraction(eye,cam){
     const sq=Math.sqrt(disc);
     let t0=(-b-sq)/(2*a), t1=(-b+sq)/(2*a);
     if(t1<0||t0>1)continue;
+    if(cc<0){
+      // Eye inside the expanded radius: hugging a wall puts the player
+      // at exactly r, inside r+.06, which used to block EVERY boom and
+      // force the overhead fallback (the P0 scene-vanish path). A boom
+      // that exits almost immediately is heading away from the wall —
+      // ignore this collider; one that crosses the interior is blocked.
+      if(t1<.12||eye[1]>=terrainH(c.x,c.z)+colliderH(c))continue;
+      clear=0;continue;
+    }
     t0=Math.max(t0,0);
     const yAt=eye[1]+dy*t0;
     if(yAt<terrainH(c.x,c.z)+colliderH(c))clear=Math.min(clear,t0);
@@ -729,7 +778,10 @@ function computeCamera(py){
   const s=Math.max(0,best.clear-.03);
   const cam=[eye[0]+(best.cam[0]-eye[0])*s,eye[1]+(best.cam[1]-eye[1])*s,eye[2]+(best.cam[2]-eye[2])*s];
   if(s<.08||camInsideCollider(cam))
-    return[player.x,py+8.5,player.z]; // overhead fallback: always clear
+    // Overhead fallback, offset horizontally so the view direction is
+    // never parallel to world up (the P0 scene-vanish), and high
+    // enough to clear every collider it may sit over.
+    return[player.x+Math.sin(player.yaw)*1.1,py+8.5,player.z+Math.cos(player.yaw)*1.1];
   return cam;
 }
 function frame(now){
@@ -757,6 +809,25 @@ function frame(now){
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+// Screenshot presets set the WHOLE visible state (position, facing,
+// quest flags) and then refresh objective/prompt, so a preset never
+// shows e.g. a lit lantern under a "climb first" objective (Codex:
+// 预设显示不一致). lit always implies climbed, as in a real save.
+const SHOT_PRESETS={
+  dune:{x:34,z:-6,yaw:2.25,face:2.25,pitch:.34,lit:true,climbed:true},
+  camp:{x:0,z:6.2,yaw:0,face:0,pitch:.10,camDist:8.6,lit:true,climbed:true},
+  close:{x:5.2,z:5.4,yaw:.55,face:.55,pitch:.03,camDist:3.4,lit:false,climbed:false},
+  turn:{x:5.2,z:5.4,yaw:.55,face:1.65,pitch:.03,camDist:3.4,lit:false,climbed:false},
+  tent:{x:-2.5,z:-8.5,yaw:-.9,face:-.9,pitch:.30,lit:false,climbed:false},
+  lantern:{x:1.8,z:-10.2,yaw:.35,face:.35,pitch:.22,lit:true,climbed:true}};
+function applyShotPreset(name){
+  const p=SHOT_PRESETS[name];if(!p)return false;
+  player.x=p.x;player.z=p.z;player.yaw=p.yaw;player.face=p.face;
+  player.pitch=p.pitch;player.camDist=p.camDist;player.speed=0;
+  lit=p.lit;climbed=p.climbed||p.lit;interacted=lit;
+  refreshObjective();step(0);layoutOverlays();
+  return true;
+}
 // ---------- headless self-test: ?test=1 ----------
 if(PARAMS.has('test')){
   const out={};
@@ -832,6 +903,62 @@ if(PARAMS.has('test')){
   out.interact=tryInteract()&&lit;
   out.toastShown=toastEl.textContent.includes('lit');
   out.startInCamp=Math.hypot(start.x,start.z)<17;
+  // P0: overhead camera (view parallel to up) must yield a finite,
+  // orthonormal view basis and project the player in front — the old
+  // code produced a zero basis and the scene vanished (sky + HUD only)
+  const basisOk=m=>m.every(isFinite)&&
+    Math.abs(Math.hypot(m[0],m[4],m[8])-1)<1e-6&&
+    Math.abs(Math.hypot(m[1],m[5],m[9])-1)<1e-6&&
+    Math.abs(Math.hypot(m[2],m[6],m[10])-1)<1e-6;
+  out.overheadLookAtOk=basisOk(lookAt([3,11,-4],[3,2,-4],[0,1,0]))&&
+    basisOk(lookAt([3,-7,-4],[3,2,-4],[0,1,0]));
+  // wall-hug sweep incl. the lantern plinth: camera never inside a
+  // collider AND view matrix never degenerate, at every yaw
+  out.wallHugViewOk=true;
+  for(const[tx,tz,tr]of[[-7,-5,2.95],[7.5,-8,2.95],[-10,5.5,2.95],[11,6,2.95],[lantern.x,lantern.z,1.75]])
+    for(let k=0;k<24;k++){const a=k/24*Math.PI*2;
+      player.x=tx+Math.sin(a)*tr;player.z=tz+Math.cos(a)*tr;
+      player.yaw=a;player.pitch=.08;player.camDist=7.6;
+      const py2=terrainH(player.x,player.z),cm=computeCamera(py2);
+      if(camInsideCollider(cm)||!basisOk(lookAt(cm,[player.x,py2+2,player.z],[0,1,0])))
+        out.wallHugViewOk=false;}
+  player.camDist=undefined;
+  // capture-failure fallback: pointerdown on the element, then move/up
+  // delivered to window (capture never took effect) must still work
+  const wpe=(type,id,x,y)=>dispatchEvent(new PointerEvent(type,{pointerId:id,clientX:x,clientY:y,bubbles:true}));
+  const yawCap=player.yaw;
+  cpe('pointerdown',41,300,300);wpe('pointermove',41,360,300);
+  out.captureFailDragMoves=player.yaw!==yawCap;
+  wpe('pointerup',41,360,300);
+  out.captureFailDragReleases=drag===null;
+  document.body.classList.add('touch');
+  const jr2=joyEl.getBoundingClientRect();
+  pe('pointerdown',42,jr2.left+jr2.width/2+24,jr2.top+jr2.height/2);
+  wpe('pointermove',42,jr2.left+jr2.width/2-24,jr2.top+jr2.height/2);
+  out.captureFailJoyMoves=joyVec.x<0;
+  wpe('pointercancel',42,0,0);
+  out.captureFailJoyReleases=joyId===null&&joyVec.x===0&&joyVec.y===0;
+  // preset consistency: lit preset shows completed objective, no prompt
+  out.presetCampOk=applyShotPreset('camp')&&lit&&climbed&&
+    document.getElementById('objective').textContent.includes('complete')&&
+    promptEl.style.display==='none';
+  out.presetCloseOk=applyShotPreset('close')&&!lit&&!climbed&&
+    document.getElementById('objective').textContent.includes('climb the eastern dune first');
+  // face turns with the head: at face=90deg the head's front surface is
+  // the scaled radius (.356) toward +X, not the unscaled .405, and the
+  // eye whites sit proud of it instead of being swallowed
+  player.x=0;player.z=0;player.face=Math.PI/2;player.speed=0;player.bob=0;
+  const dynT=buildDynamic(0);let headFront=0,eyeFront=0;
+  for(let i=0;i<dynT.length;i+=9){
+    const vx=dynT[i],vy=dynT[i+1],cr2=dynT[i+6],cg=dynT[i+7],cb=dynT[i+8];
+    // head lathe ring sits exactly at profile height 2.38 (below the lid)
+    if(Math.abs(vy-2.38)<.01&&
+       Math.abs(cr2-C.skin[0])<.01&&Math.abs(cg-C.skin[1])<.01)
+      headFront=Math.max(headFront,vx);
+    if(vy>2.36&&vy<2.50&&cr2>.98&&cg>.95)eyeFront=Math.max(eyeFront,vx);
+  }
+  out.headFront=+headFront.toFixed(3);out.eyeFront=+eyeFront.toFixed(3);
+  out.faceTurnsWithHead=headFront>.34&&headFront<.375&&eyeFront>headFront-.02;
   out.staticVerts=staticData.length/9;
   // P0: the whole test must not have touched the real save, byte for byte
   const saveAfter=localStorage.getItem(SAVE_KEY);
@@ -844,11 +971,7 @@ if(PARAMS.has('test')){
   pre.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;background:#000c;color:#9f9;padding:8px;font-size:12px;max-width:92vw;white-space:pre-wrap';
   document.body.appendChild(pre);
 }
-if(shotMode==='dune'){player.x=34;player.z=-6;player.yaw=2.25;player.face=2.25;lit=true;climbed=true;}
-if(shotMode==='camp'){player.x=0;player.z=6.2;player.yaw=0;player.face=0;player.pitch=.10;player.camDist=8.6;lit=true;}
-if(shotMode==='close'){player.x=5.2;player.z=5.4;player.yaw=.55;player.face=.55;player.pitch=.03;player.camDist=3.4;}
-if(shotMode==='tent'){player.x=-2.5;player.z=-8.5;player.yaw=-.9;player.face=-.9;player.pitch=.30;}
-if(shotMode==='lantern'){player.x=1.8;player.z=-10.2;player.yaw=.35;player.face=.35;player.pitch=.22;lit=true;}
+if(shotMode)applyShotPreset(shotMode);
 window.__game={player,terrainH,tryInteract,computeCamera,serializeSave,SAVE_KEY,ISOLATED,
   get lit(){return lit;},get climbed(){return climbed;},get joyId(){return joyId;},joyVec};
 </script></body></html>
