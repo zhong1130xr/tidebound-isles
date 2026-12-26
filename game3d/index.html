@@ -703,8 +703,12 @@ function step(dt){
   const run=(keys.ShiftLeft||keys.ShiftRight)?1.65:1;
   if(l>.08){
     ix/=Math.max(l,1);iz/=Math.max(l,1);
-    const sy=Math.sin(player.yaw),cy=Math.cos(player.yaw);
-    // camera looks toward -sin(yaw),-cos(yaw) horizontally; forward = that direction
+    // Movement follows the DELIVERED camera azimuth, not player.yaw:
+    // hugging a wall the boom can park 109-180 degrees off yaw, and
+    // W used to walk backward relative to the screen (Codex P1).
+    const viewYaw=camState.ready?camState.azimuth:player.yaw;
+    const sy=Math.sin(viewYaw),cy=Math.cos(viewYaw);
+    // camera looks toward -sin(az),-cos(az) horizontally; forward = that direction
     const fx=-sy,fz=-cy,rx=cy,rz=-sy;
     const sp=6.2*run;
     player.x+=(fx*iz+rx*ix)*sp*dt; player.z+=(fz*iz+rz*ix)*sp*dt;
@@ -802,7 +806,16 @@ const wrapAngle=a=>Math.atan2(Math.sin(a),Math.cos(a));
 // shorter than this are not usable; lift/slide/overhead instead.
 const MIN_CAM_R=2.6;
 let camSubstepping=false;
+// Per-real-frame display budget: substeps each used to allow ~5.4
+// degrees, so a continuous 24px/frame drag accumulated ~22 degrees
+// of displayed jump in one frame (Codex P1). All substeps of one
+// frame share one budget measured from the frame-start camera.
+let camFrameBudget=null;
 function computeCamera(py,dt){
+  if(!camSubstepping&&camState.ready&&!camFrameBudget)
+    camFrameBudget={az:camState.azimuth,el:camState.elevation,
+      off:camState.off,lift:camState.lift,frac:camState.frac,
+      radius:camState.radius};
   const dist=player.camDist||7.6;
   // Large ordinary drags are split into rate-limited substeps, not
   // treated as teleports: a normal 24px drag moves yaw by .125 rad,
@@ -835,10 +848,10 @@ function computeCamera(py,dt){
       player.x=fx;player.z=fz;player.yaw=fyaw;player.pitch=fpitch;
       camState.px=fx;camState.pz=fz;
       camState.prevYaw=fyaw;camState.prevPitch=fpitch;
-      camSubstepping=false;
+      camSubstepping=false;camFrameBudget=null;
       return cam;
     }
-    if(teleport)camState.ready=false;
+    if(teleport){camState.ready=false;camFrameBudget=null;}
   }
   // Boom clearance is measured from body centre, not head top: a boom
   // that just grazes a tent apex from head height still hides the
@@ -908,6 +921,14 @@ function computeCamera(py,dt){
       Math.min(.04*frameScale,.055));
     camState.frac=move(camState.frac,target.frac,
       (target.frac<camState.frac?.25:.06)*frameScale);
+    if(camFrameBudget){ // whole-frame totals, not per-substep
+      camState.off=camFrameBudget.off+clamp(
+        wrapAngle(camState.off-camFrameBudget.off),-.095,.095);
+      camState.lift=clamp(camState.lift,
+        camFrameBudget.lift-.055,camFrameBudget.lift+.055);
+      camState.frac=clamp(camState.frac,
+        camFrameBudget.frac-.25,camFrameBudget.frac+.25);
+    }
   }
   camState.side=Math.sign(camState.off);
   const yaw=player.yaw+camState.off;
@@ -950,10 +971,12 @@ function computeCamera(py,dt){
   let s=sph(cam);
   if(continuous&&camState.radius>0){
     const maxStep=.095;                        // 5.44 degrees
-    s={az:camState.azimuth+clamp(wrapAngle(s.az-camState.azimuth),-maxStep,maxStep),
-       el:camState.elevation+clamp(s.el-camState.elevation,-maxStep,maxStep),
-       r:Math.max(MIN_CAM_R,
-         camState.radius+clamp(s.r-camState.radius,-1.1,1.1))};
+    const refAz=camFrameBudget?camFrameBudget.az:camState.azimuth;
+    const refEl=camFrameBudget?camFrameBudget.el:camState.elevation;
+    const refR=camFrameBudget?camFrameBudget.radius:camState.radius;
+    s={az:refAz+clamp(wrapAngle(s.az-refAz),-maxStep,maxStep),
+       el:refEl+clamp(s.el-refEl,-maxStep,maxStep),
+       r:Math.max(MIN_CAM_R,refR+clamp(s.r-refR,-1.1,1.1))};
     const place=()=>{const ce=Math.cos(s.el);
       return[center[0]+Math.sin(s.az)*ce*s.r,center[1]+Math.sin(s.el)*s.r,
         center[2]+Math.cos(s.az)*ce*s.r];};
@@ -967,7 +990,9 @@ function computeCamera(py,dt){
       s.r=Math.max(MIN_CAM_R,s.r*.85);cam=place();}
     if(camInsideCollider(cam)){
       outer:
-      for(let e=0;e<=16;e++)for(const da of[0,.06,-.06,.14,-.14,.25,-.25]){
+      for(let e=0;e<=(camFrameBudget?1:16);e++)
+        for(const da of(camFrameBudget?[0,.06,-.06,.09,-.09]
+          :[0,.06,-.06,.14,-.14,.25,-.25])){
         const az0=s.az,el0=s.el;
         s.az=az0+da;s.el=Math.min(1.35,el0+e*.07);cam=place();
         if(!camInsideCollider(cam))break outer;
@@ -979,13 +1004,16 @@ function computeCamera(py,dt){
     s=sph(cam);
   }
   camState.stepDeg=continuous
-    ?Math.abs(wrapAngle(s.az-camState.azimuth))*180/Math.PI:0;
+    ?Math.abs(wrapAngle(s.az-(camFrameBudget?camFrameBudget.az
+      :camState.azimuth)))*180/Math.PI:0;
   camState.elStepDeg=continuous
-    ?Math.abs(s.el-camState.elevation)*180/Math.PI:0;
+    ?Math.abs(s.el-(camFrameBudget?camFrameBudget.el
+      :camState.elevation))*180/Math.PI:0;
   camState.azimuth=s.az;camState.elevation=s.el;camState.radius=s.r;
   camState.px=player.x;camState.pz=player.z;
   camState.prevYaw=player.yaw;camState.prevPitch=player.pitch;
   camState.dist=dist;
+  if(!camSubstepping)camFrameBudget=null;
   return cam;
 }
 function frame(now){
@@ -1024,7 +1052,10 @@ const SHOT_PRESETS={
   turn:{x:5.2,z:5.4,yaw:.55,face:1.65,pitch:.03,camDist:3.4,lit:false,climbed:false},
   tent:{x:-2.5,z:-8.5,yaw:-.9,face:-.9,pitch:.30,lit:false,climbed:false},
   lantern:{x:1.8,z:-10.2,yaw:.35,face:.35,pitch:.22,lit:true,climbed:true},
-  narrow:{x:9.8,z:4.1,yaw:.56,face:.56,pitch:.12,camDist:7.6,lit:true,climbed:true}};
+  // Legal stance in the tent/camel gap: outside both colliders
+  // (tent 11,6 r2.9 -> d3.01; camel 8.6,2.2 r2.2 -> d3.04). The old
+  // 9.8,4.1 stood inside both (Codex: narrow预设站位合法化).
+  narrow:{x:8.1,z:5.2,yaw:.56,face:.56,pitch:.12,camDist:7.6,lit:true,climbed:true}};
 function applyShotPreset(name){
   const p=SHOT_PRESETS[name];if(!p)return false;
   player.x=p.x;player.z=p.z;player.yaw=p.yaw;player.face=p.face;
@@ -1228,7 +1259,7 @@ if(PARAMS.has('test')){
   // (8.6,2.2,r2.2) the boom used to crush into the surface, screen
   // full of tent/camel, character invisible. Slow full turn there:
   // delivered radius never below the safe distance, never inside.
-  player.x=9.8;player.z=4.1;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+  player.x=8.1;player.z=5.2;player.yaw=0;player.pitch=.12;player.camDist=7.6;
   resetCameraState();computeCamera(terrainH(player.x,player.z));
   let minR=99,narrowInside=0,maxNarrowStep=0;
   for(let i=0;i<720;i++){player.yaw+=Math.PI*2/720;
@@ -1269,6 +1300,44 @@ if(PARAMS.has('test')){
   computeCamera(terrainH(player.x,player.z),1/60);
   out.drag160MaxSubStep=+(camState.maxSubStepDeg||0).toFixed(2);
   out.camDrag160Substepped=out.drag160MaxSubStep<6;
+  // P1 continuous drag: 24px EVERY frame for 30 frames hugging a
+  // tent; displayed azimuth step per frame must stay <6 degrees
+  // (substep budgets used to accumulate to ~22 degrees/frame).
+  player.x=-7;player.z=-2.05;player.yaw=Math.PI;player.pitch=.12;player.camDist=7.6;
+  resetCameraState();
+  for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+  let maxFrameStep=0,prevAz=camState.azimuth,mx=400;
+  cpe('pointerdown',61,mx,300);
+  for(let i=0;i<30;i++){mx+=24;wpe('pointermove',61,mx,300);
+    computeCamera(terrainH(player.x,player.z),1/60);
+    maxFrameStep=Math.max(maxFrameStep,
+      Math.abs(wrapAngle(camState.azimuth-prevAz))*180/Math.PI);
+    prevAz=camState.azimuth;}
+  wpe('pointerup',61,mx,300);
+  out.drag24PerFrameMaxStep=+maxFrameStep.toFixed(2);
+  out.camDrag24PerFrameSmooth=maxFrameStep<6;
+  // P1 wall-hug turn: boom parked far off yaw, W must move along the
+  // screen forward (delivered camera azimuth), never backward.
+  let worstDot=2;
+  for(const a of[0,1.2,2.4,3.6,4.8]){
+    player.x=-7;player.z=-2.05;player.yaw=a;player.pitch=.12;player.camDist=7.6;
+    resetCameraState();
+    for(let i=0;i<90;i++)computeCamera(terrainH(player.x,player.z),1/60);
+    const az=camState.azimuth,x0=player.x,z0=player.z;
+    keys.KeyW=true;step(1/60);keys.KeyW=false;
+    const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz);
+    if(l>1e-4)worstDot=Math.min(worstDot,
+      (dx*-Math.sin(az)+dz*-Math.cos(az))/l);
+    player.x=x0;player.z=z0;
+  }
+  out.wallTurnForwardDot=+worstDot.toFixed(3);
+  out.camWallTurnForward=worstDot>.9;
+  // narrow preset stance must be outside every collider
+  applyShotPreset('narrow');
+  out.narrowStanceLegal=colliders.every(c=>
+    Math.hypot(player.x-c.x,player.z-c.z)>=c.r);
+  {const cm=computeCamera(terrainH(player.x,player.z));
+   out.narrowPresetCamLegal=!camInsideCollider(cm);}
   player.camDist=undefined;resetCameraState();
   // joystick re-centres after a resize/rotation CSS size change
   document.body.classList.add('touch');
