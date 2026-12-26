@@ -694,6 +694,13 @@ function tryInteract(){
 }
 refreshObjective();
 // ---------- update ----------
+// Movement basis offset, captured when movement input starts and held
+// until it is released (Codex P1: 按住 W 镜头回正带角色绕弯掉头).
+// The basis is player.yaw + this offset: dragging the camera (yaw)
+// still steers the character, but the boom's automatic recentring /
+// obstacle swing (camState.off, delivered azimuth) does not — holding
+// W walks a straight line while the camera walks home around it.
+let moveBasisOff=null;
 function step(dt){
   let ix=0,iz=0;
   if(keys.KeyW||keys.ArrowUp)iz+=1; if(keys.KeyS||keys.ArrowDown)iz-=1;
@@ -703,10 +710,16 @@ function step(dt){
   const run=(keys.ShiftLeft||keys.ShiftRight)?1.65:1;
   if(l>.08){
     ix/=Math.max(l,1);iz/=Math.max(l,1);
-    // Movement follows the DELIVERED camera azimuth, not player.yaw:
-    // hugging a wall the boom can park 109-180 degrees off yaw, and
-    // W used to walk backward relative to the screen (Codex P1).
-    const viewYaw=camState.ready?camState.azimuth:player.yaw;
+    // Movement follows the screen forward captured when the input
+    // started: hugging a wall the boom can park 109-180 degrees off
+    // yaw, and W used to walk backward relative to the screen; but
+    // following the delivered azimuth continuously let the boom's
+    // automatic recentring steer the character in a curve / U-turn
+    // while W was held. Capture the azimuth-vs-yaw offset once per
+    // press, then ride player.yaw (user drags still steer).
+    if(moveBasisOff===null&&camState.ready)
+      moveBasisOff=wrapAngle(camState.azimuth-player.yaw);
+    const viewYaw=player.yaw+(moveBasisOff||0);
     const sy=Math.sin(viewYaw),cy=Math.cos(viewYaw);
     // camera looks toward -sin(az),-cos(az) horizontally; forward = that direction
     const fx=-sy,fz=-cy,rx=cy,rz=-sy;
@@ -714,7 +727,7 @@ function step(dt){
     player.x+=(fx*iz+rx*ix)*sp*dt; player.z+=(fz*iz+rz*ix)*sp*dt;
     player.face=Math.atan2(fx*iz+rx*ix,fz*iz+rz*ix);
     player.speed=lerp(player.speed,run,dt*8); player.bob+=dt*9*run;
-  }else player.speed=lerp(player.speed,0,dt*8);
+  }else{player.speed=lerp(player.speed,0,dt*8);moveBasisOff=null;}
   const dc=Math.hypot(player.x,player.z);
   if(dc>56){player.x*=56/dc;player.z*=56/dc;}
   for(const c of colliders){const dx=player.x-c.x,dz=player.z-c.z,d=Math.hypot(dx,dz);
@@ -827,10 +840,16 @@ function computeCamera(py,dt){
     const dyaw=wrapAngle(player.yaw-camState.prevYaw);
     const dpitch=player.pitch-camState.prevPitch;
     const dpos=Math.hypot(player.x-camState.px,player.z-camState.pz);
-    const teleport=dpos>2.5||Math.abs(dyaw)>1.2||Math.abs(dpitch)>.6||
-      Math.abs(dist-camState.dist)>.1;
+    // Yaw/pitch magnitude is NEVER a teleport: a single fast flick
+    // easily delivers 231px in one pointermove (dyaw 1.20 rad, just
+    // over the old 1.2 threshold), which cleared boom history and
+    // snapped the view 69-168 degrees (Codex P1). Drags of any size
+    // go through the rate-limited substeps below and the per-frame
+    // display budget; only a position jump or a preset distance
+    // change (both already reset state at their call sites) snaps.
+    const teleport=dpos>2.5||Math.abs(dist-camState.dist)>.1;
     if(!teleport&&(Math.abs(dyaw)>.04||Math.abs(dpitch)>.04||dpos>.15)){
-      const n=Math.min(48,Math.ceil(Math.max(
+      const n=Math.min(128,Math.ceil(Math.max(
         Math.abs(dyaw)/.04,Math.abs(dpitch)/.04,dpos/.15)));
       const fx=player.x,fz=player.z,fyaw=player.yaw,fpitch=player.pitch;
       const sx=camState.px,sz=camState.pz,syaw=camState.prevYaw,
@@ -969,40 +988,79 @@ function computeCamera(py,dt){
     return{az:Math.atan2(dx,dz),el:Math.atan2(dy,Math.hypot(dx,dz)),
       r:Math.max(.3,Math.hypot(dx,dy,dz))};};
   let s=sph(cam);
-  if(continuous&&camState.radius>0){
-    const maxStep=.095;                        // 5.44 degrees
-    const refAz=camFrameBudget?camFrameBudget.az:camState.azimuth;
-    const refEl=camFrameBudget?camFrameBudget.el:camState.elevation;
-    const refR=camFrameBudget?camFrameBudget.radius:camState.radius;
+  const maxStep=.095;                          // 5.44 degrees
+  const refAz=continuous?(camFrameBudget?camFrameBudget.az:camState.azimuth):s.az;
+  const refEl=continuous?(camFrameBudget?camFrameBudget.el:camState.elevation):s.el;
+  const refR=continuous?(camFrameBudget?camFrameBudget.radius:camState.radius):s.r;
+  if(continuous&&camState.radius>0)
     s={az:refAz+clamp(wrapAngle(s.az-refAz),-maxStep,maxStep),
        el:refEl+clamp(s.el-refEl,-maxStep,maxStep),
        r:Math.max(MIN_CAM_R,refR+clamp(s.r-refR,-1.1,1.1))};
-    const place=()=>{const ce=Math.cos(s.el);
-      return[center[0]+Math.sin(s.az)*ce*s.r,center[1]+Math.sin(s.el)*s.r,
-        center[2]+Math.cos(s.az)*ce*s.r];};
-    cam=place();
-    // Shrinking along the same azimuth/elevation preserves the step
-    // limits while pulling an endpoint out of a collider — but never
-    // below the safe distance. If still inside at MIN_CAM_R (narrow
-    // tent/camel gap), raise elevation / nudge azimuth at that radius
-    // until clear instead of crushing into the surface.
-    for(let i=0;i<14&&camInsideCollider(cam)&&s.r>MIN_CAM_R;i++){
-      s.r=Math.max(MIN_CAM_R,s.r*.85);cam=place();}
-    if(camInsideCollider(cam)){
-      outer:
-      for(let e=0;e<=(camFrameBudget?1:16);e++)
-        for(const da of(camFrameBudget?[0,.06,-.06,.09,-.09]
-          :[0,.06,-.06,.14,-.14,.25,-.25])){
-        const az0=s.az,el0=s.el;
-        s.az=az0+da;s.el=Math.min(1.35,el0+e*.07);cam=place();
-        if(!camInsideCollider(cam))break outer;
-        s.az=az0;s.el=el0;
+  const placeS=q=>{const ce=Math.cos(q.el);
+    return[center[0]+Math.sin(q.az)*ce*q.r,center[1]+Math.sin(q.el)*q.r,
+      center[2]+Math.cos(q.az)*ce*q.r];};
+  cam=placeS(s);
+  if(camInsideCollider(cam)){
+    // Endpoint inside a collider (Codex P1: 9216 样本 1 次进帐篷
+    // 半径骤缩). The old fix shrank the radius along the same
+    // azimuth in 0.85 steps until outside — one sweep sample
+    // dropped 7.63 -> 4.72 in a single frame, and the limited
+    // nudge search could still leave the endpoint inside. Now
+    // search for an outside endpoint, in widening passes:
+    //  1. inside this frame's step box (az/el +-5.44deg, radius
+    //     within 1.1 of last frame) — slide/lift around the
+    //     obstacle at near-full radius instead of crushing in;
+    //  2. wider az/el/radius, scored by step-limit violation so
+    //     any radius shrink is the minimum unavoidable;
+    //  3. high overhead candidates, outside by height.
+    // Segment-clear candidates are preferred within each pass so
+    // the view ray does not pass through the tent either.
+    const desired={az:s.az,el:s.el,r:s.r};
+    const dev=q=>(wrapAngle(q.az-desired.az)/maxStep)**2+
+      ((q.el-desired.el)/maxStep)**2+((q.r-desired.r)/1.1)**2;
+    const violation=q=>20*(Math.max(0,Math.abs(wrapAngle(q.az-refAz))-maxStep)+
+      Math.max(0,Math.abs(q.el-refEl)-maxStep))+
+      3*Math.max(0,(refR-1.1)-q.r)+3*Math.max(0,q.r-(refR+1.1));
+    const search=(azs,els,rs,needSeg,score)=>{
+      let best=null;const seen=new Set();
+      for(const az of azs)for(const el of els)for(const r of rs){
+        if(r<MIN_CAM_R||el>1.5)continue;
+        const q={az,el,r},key=az.toFixed(3)+'/'+el.toFixed(3)+'/'+r.toFixed(2);
+        if(seen.has(key))continue;seen.add(key);
+        const c=placeS(q);
+        if(camInsideCollider(c))continue;
+        const seg=boomClearFraction(eye,c)>=.97;
+        if(needSeg&&!seg)continue;
+        const sc=score(q)+(seg?0:.5);
+        if(!best||sc<best.sc)best={q,sc};
       }
-      cam=place();
+      return best&&best.q;
+    };
+    const grid=(c,step,n,lo,hi)=>{const o=[];
+      for(let i=-n;i<=n;i++)o.push(clamp(c+i*step,lo,hi));return o;};
+    const rBox=[desired.r,refR,refR-.55,refR+.55,refR-1.1,refR+1.1]
+      .filter(r=>r>=Math.max(MIN_CAM_R,refR-1.1)&&r<=refR+1.1);
+    let q=search(grid(desired.az,.019,5,refAz-maxStep,refAz+maxStep),
+        grid(desired.el,.019,5,refEl-maxStep,refEl+maxStep),rBox,true,dev)
+      ||search(grid(desired.az,.019,5,refAz-maxStep,refAz+maxStep),
+        grid(desired.el,.019,5,refEl-maxStep,refEl+maxStep),rBox,false,dev);
+    if(!q){
+      const azs=[0,.12,-.12,.2,-.2,.3,-.3,.45,-.45,.65,-.65,.9,-.9]
+        .map(d=>desired.az+d);
+      const els=[0,.1,.2,.35,.55,.8,-.1,-.2]
+        .map(d=>Math.min(1.35,desired.el+d));
+      const rs=[desired.r,refR,refR-.55,refR-1.1,MIN_CAM_R,refR+1.1];
+      q=search(azs,els,rs,false,q2=>violation(q2)+dev(q2)*.1);
     }
-    cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+.6);
-    s=sph(cam);
+    if(!q){
+      const azs=[];for(let i=0;i<24;i++)azs.push(desired.az+i/24*Math.PI*2);
+      q=search(azs,[1.45,1.3,1.1,.9],[3.5,MIN_CAM_R,4.5],false,
+        q2=>violation(q2)+dev(q2)*.1);
+    }
+    if(q){s=q;cam=placeS(s);}
   }
+  cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+.6);
+  s=sph(cam);
   camState.stepDeg=continuous
     ?Math.abs(wrapAngle(s.az-(camFrameBudget?camFrameBudget.az
       :camState.azimuth)))*180/Math.PI:0;
@@ -1324,7 +1382,8 @@ if(PARAMS.has('test')){
     resetCameraState();
     for(let i=0;i<90;i++)computeCamera(terrainH(player.x,player.z),1/60);
     const az=camState.azimuth,x0=player.x,z0=player.z;
-    keys.KeyW=true;step(1/60);keys.KeyW=false;
+    step(1/60); // release frame: each press captures a fresh basis
+    keys.KeyW=true;step(1/60);keys.KeyW=false;step(1/60);
     const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz);
     if(l>1e-4)worstDot=Math.min(worstDot,
       (dx*-Math.sin(az)+dz*-Math.cos(az))/l);
@@ -1332,6 +1391,83 @@ if(PARAMS.has('test')){
   }
   out.wallTurnForwardDot=+worstDot.toFixed(3);
   out.camWallTurnForward=worstDot>.9;
+  // P1 hold W while the boom recentres: boom parked 96 degrees off
+  // yaw in the open, W held for 180 frames. The character must walk
+  // the straight line it started on (movement basis captured at
+  // press), not curve/U-turn as the camera walks home; a user drag
+  // mid-hold must still steer it.
+  player.x=24;player.z=18;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+  resetCameraState();computeCamera(terrainH(player.x,player.z),1/60);
+  camState.off=1.68;camState.azimuth=1.68;
+  const holdFx=-Math.sin(1.68),holdFz=-Math.cos(1.68);
+  const hx0=player.x,hz0=player.z;let maxLateral=0;
+  step(1/60); // release frame before the press
+  keys.KeyW=true;
+  for(let i=0;i<180;i++){step(1/60);computeCamera(terrainH(player.x,player.z),1/60);
+    maxLateral=Math.max(maxLateral,Math.abs(
+      (player.x-hx0)*holdFz-(player.z-hz0)*holdFx));}
+  const hdx=player.x-hx0,hdz=player.z-hz0,hl=Math.hypot(hdx,hdz);
+  out.holdWStraightDot=+((hdx*holdFx+hdz*holdFz)/hl).toFixed(3);
+  out.holdWMaxLateral=+maxLateral.toFixed(3);
+  out.holdWCamOffDeg=+(Math.abs(camState.off)*180/Math.PI).toFixed(2);
+  const hx1=player.x,hz1=player.z;player.yaw+=.5;
+  for(let i=0;i<30;i++){step(1/60);computeCamera(terrainH(player.x,player.z),1/60);}
+  keys.KeyW=false;step(1/60);
+  const ddx=player.x-hx1,ddz=player.z-hz1,dl=Math.hypot(ddx,ddz);
+  out.holdWDragSteerDot=+((ddx*-Math.sin(1.68+.5)+
+    ddz*-Math.cos(1.68+.5))/dl).toFixed(3);
+  out.camHoldWStraight=out.holdWStraightDot>.99&&maxLateral<.5&&
+    out.holdWCamOffDeg<5&&out.holdWDragSteerDot>.99;
+  // P1 single fast flick: 231px in ONE pointermove (dyaw 1.20 rad)
+  // hugging a tent must not be misjudged as a teleport snapping the
+  // view 69-168 degrees; same for a 200px vertical flick. Displayed
+  // step stays under 6 degrees and the camera then catches up
+  // smoothly, never inside a collider.
+  const flick=(dxPx,dyPx)=>{
+    player.x=-7;player.z=-2.05;player.yaw=Math.PI;player.pitch=.12;player.camDist=7.6;
+    resetCameraState();
+    for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+    const azB=camState.azimuth,elB=camState.elevation;
+    cpe('pointerdown',71,400,300);
+    wpe('pointermove',71,400+dxPx,300+dyPx);wpe('pointerup',71,400+dxPx,300+dyPx);
+    let cm=computeCamera(terrainH(player.x,player.z),1/60);
+    const firstStep=Math.max(
+      Math.abs(wrapAngle(camState.azimuth-azB)),
+      Math.abs(camState.elevation-elB))*180/Math.PI;
+    let maxStep=firstStep,inside=camInsideCollider(cm)?1:0,prevAz=camState.azimuth;
+    for(let i=0;i<90;i++){cm=computeCamera(terrainH(player.x,player.z),1/60);
+      maxStep=Math.max(maxStep,camState.stepDeg,camState.elStepDeg);
+      if(camInsideCollider(cm))inside++;}
+    return{firstStep:+firstStep.toFixed(2),maxStep:+maxStep.toFixed(2),
+      maxSubStep:+(camState.maxSubStepDeg||0).toFixed(2),inside,
+      offDeg:+(Math.abs(camState.off)*180/Math.PI).toFixed(1)};
+  };
+  out.flick231=flick(231,0);
+  out.flick200v=flick(0,200);
+  out.camFlick231NoSnap=[out.flick231,out.flick200v].every(r=>
+    r.firstStep<6&&r.maxStep<6&&r.inside===0);
+  // P1 sweep regression (the 9216-sample class): continuous turn
+  // hugging the 7.5,-8 tent at radius 3.4, where the old radius
+  // shrink dropped 7.63 -> 4.72 in one frame near the lantern.
+  // Endpoint never inside, radius step never over 1.15, radius
+  // never below the safe distance.
+  {const tx=7.5,tz=-8,pr=3.4;
+   player.x=tx+pr;player.z=tz;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+   resetCameraState();
+   let prevR=null,maxRStep=0,minR=99,insideN=0;
+   for(let i=0;i<1152;i++){const a=i/1152*Math.PI*2;
+     player.x=tx+Math.sin(a)*pr;player.z=tz+Math.cos(a)*pr;player.yaw=a;
+     const cm=computeCamera(terrainH(player.x,player.z),1/60);
+     const py4=terrainH(player.x,player.z);
+     const r=Math.hypot(cm[0]-player.x,cm[1]-(py4+2),cm[2]-player.z);
+     if(prevR!==null)maxRStep=Math.max(maxRStep,Math.abs(r-prevR));
+     prevR=r;minR=Math.min(minR,r);
+     if(camInsideCollider(cm))insideN++;}
+   out.sweepTentMaxRStep=+maxRStep.toFixed(2);
+   out.sweepTentMinR=+minR.toFixed(2);
+   out.sweepTentInside=insideN;
+   out.camSweepNoCrush=insideN===0&&maxRStep<=1.15&&minR>=2.55;}
+  player.camDist=undefined;resetCameraState();
   // narrow preset stance must be outside every collider
   applyShotPreset('narrow');
   out.narrowStanceLegal=colliders.every(c=>
