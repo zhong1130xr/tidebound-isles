@@ -410,6 +410,20 @@ function frame(now){
   const dist=9.8,cp=Math.cos(player.pitch),sp=Math.sin(player.pitch);
   const cam=[player.x+Math.sin(player.yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(player.yaw)*cp*dist];
   cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
+  // camera collision: shorten the boom before the first tent/camel/palm it would cross
+  {
+    let sHit=1;
+    for(let s=.15;s<=1;s+=.03){
+      const cx2=player.x+(cam[0]-player.x)*s,cz2=player.z+(cam[2]-player.z)*s;
+      const cy2=py+2.2+(cam[1]-py-2.2)*s;
+      let blocked=false;
+      for(const c of colliders)
+        if(Math.hypot(cx2-c.x,cz2-c.z)<c.r*.92&&cy2<terrainH(c.x,c.z)+4.2){blocked=true;break;}
+      if(blocked){sHit=Math.max(.22,s-.06);break;}
+    }
+    if(sHit<1){cam[0]=player.x+(cam[0]-player.x)*sHit;cam[2]=player.z+(cam[2]-player.z)*sHit;
+      cam[1]=py+2.2+(cam[1]-py-2.2)*sHit;}
+  }
   const view=lookAt(cam,[player.x,py+2.0,player.z],[0,1,0]);
   const proj=perspective(1.05,canvas.width/canvas.height,.1,240);
   const mvp=mul(proj,view);
@@ -457,7 +471,10 @@ if(new URLSearchParams(location.search).has('test')){
   pre.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;background:#000c;color:#9f9;padding:8px;font-size:12px;max-width:92vw;white-space:pre-wrap';
   document.body.appendChild(pre);
 }
-if(new URLSearchParams(location.search).get('shot')==='dune'){
-  player.x=34;player.z=-6;player.yaw=2.25;player.face=2.25;lit=true;climbed=true;}
+const shotMode=new URLSearchParams(location.search).get('shot');
+if(shotMode==='dune'){player.x=34;player.z=-6;player.yaw=2.25;player.face=2.25;lit=true;climbed=true;}
+if(shotMode==='close'){player.x=6.4;player.z=6.8;player.yaw=.35;player.face=.35;player.pitch=.16;}
+if(shotMode==='tent'){player.x=-2.5;player.z=-8.5;player.yaw=-.9;player.face=-.9;player.pitch=.30;}
+if(shotMode==='lantern'){player.x=1.8;player.z=-10.2;player.yaw=.35;player.face=.35;player.pitch=.22;lit=true;}
 window.__game={player,terrainH,tryInteract,get lit(){return lit;},get climbed(){return climbed;}};
 </script></body></html>
