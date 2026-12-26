@@ -86,6 +86,15 @@ const input={x:0,y:0,dash:false,dashId:null,joyId:null,btnIds:new Set(),epoch:0,
 // joystick below). Declared here so clearInput can empty it: after blur /
 // rotation the old pointerIds must not linger in the registry (Codex P2).
 const pointerEnds=new Map();
+// A pointerId can be shared/reused across controls (mouse, or a release
+// landing on another control when capture never took effect), so each id
+// maps to a SET of release handlers. A control may only unregister its
+// OWN handler — deleting by id alone let a Talk/joystick release wipe
+// Dash's handler, leaving Dash's activeId stuck and dash dead (Codex P1).
+const registerPointerEnd=(id,end)=>{let s=pointerEnds.get(id);
+ if(!s)pointerEnds.set(id,s=new Set());s.add(end);};
+const unregisterPointerEnd=(id,end)=>{const s=pointerEnds.get(id);
+ if(!s)return;s.delete(end);if(!s.size)pointerEnds.delete(id);};
 // Bumping epoch invalidates every pointer captured before the clear, so a
 // finger held through blur / rotation cannot revive stale joystick state.
 function clearInput(){input.epoch++;input.x=0;input.y=0;input.dash=false;input.dashId=null;input.joyId=null;input.btnIds.clear();pointerEnds.clear();
@@ -851,26 +860,33 @@ function drawMap(t){
   placed.push([g[0],g[1],7]);leader(s,g);
   circStroke(g[0],g[1],7,'#8a4a24',2);circ(g[0],g[1],5.6,'#f2a81e');circ(g[0]-1.8,g[1]-1.8,1.9,'#fff3b0');
   if(o===near)nearSpot=g;});
+ // Player disc spot first: the tracked diamond must avoid it too, or at
+ // ordinary positions (player near the tracked gem) the disc, drawn
+ // after the diamond, covers it completely (Codex P1).
+ const ps0=MP(player),ps=clearSpot(ps0[0],ps0[1],15);
  // Tracked-opal diamond: NOT fixed above the gem — in landscape that
  // landed on the Whispering Dunes label. Search around the gem for a
- // spot clear of every label rect, place marker and the lower band.
+ // spot clear of every label rect, place marker, the player disc and
+ // the lower band.
  let diamondSpot=null;
  if(nearSpot){
   const clearD=(cx,cy)=>{const r=9;
    if(cx<mx+r+3||cx>mx+mw-r-3||cy<my+54*fs||cy>bandTop-r-4)return false;
+   if(Math.hypot(cx-ps[0],cy-ps[1])<r+15+3)return false; // player disc r15
    for(const L of labelRects)if(cx>L.x-r-2&&cx<L.x+L.w+r+2&&cy>L.y-r-2&&cy<L.y+L.h+r+2)return false;
    for(const p of places){const s=MP(p);if(Math.hypot(cx-s[0],cy-s[1])<r+16)return false;}
    for(const q of placed){if(q===nearSpot||(q[0]===nearSpot[0]&&q[1]===nearSpot[1]))continue;
     if(Math.hypot(cx-q[0],cy-q[1])<r+q[2]+2)return false;}
    return true;};
-  outer:for(const rad of[19,24,30,38,48])
+  outer:for(const rad of[19,24,30,38,48,60,76])
    for(let a=0;a<24;a++){const ang=-Math.PI/2+a/24*TAU;
     const cx=nearSpot[0]+Math.cos(ang)*rad,cy=nearSpot[1]+Math.sin(ang)*rad*.85;
     if(clearD(cx,cy)){diamondSpot=[cx,cy];break outer;}}
-  if(!diamondSpot)diamondSpot=[nearSpot[0],nearSpot[1]-19];
+  if(!diamondSpot){ // last resort: opposite side of the gem from the player
+   const dx=nearSpot[0]-ps[0],dy=nearSpot[1]-ps[1],l=Math.hypot(dx,dy)||1;
+   diamondSpot=[nearSpot[0]+dx/l*30,nearSpot[1]+dy/l*26];}
   diamond(diamondSpot[0],diamondSpot[1],8,'#e8833a');
  }
- const ps0=MP(player),ps=clearSpot(ps0[0],ps0[1],15);
  leader(ps0,ps);
  circ(ps[0],ps[1],15,'rgba(255,248,230,.92)');
  circStroke(ps[0],ps[1],15,'#8a4a24',2.6);
@@ -1124,13 +1140,13 @@ function bindButton(id,down,up){
   if(epoch!==input.epoch){epoch=input.epoch;activeId=null;} // stale hold from before a clear
   if(activeId!==null)return; // second finger on same button never takes over
   activeId=e.pointerId;epoch=input.epoch;
-  input.btnIds.add(e.pointerId);pointerEnds.set(e.pointerId,end);
+  input.btnIds.add(e.pointerId);registerPointerEnd(e.pointerId,end);
   try{el.setPointerCapture(e.pointerId);}catch(err){}down(e.pointerId);});
  // Only the owning pointer ends it: a second finger lifting, or a stale
  // pointer from before a blur/rotation clear, changes nothing. Capture
  // can be lost without up/cancel (browser gesture) — treat as release so
  // a held Dash never sticks on and re-dashes forever.
- const end=e=>{pointerEnds.delete(e.pointerId); // never leave a stale id registered
+ const end=e=>{unregisterPointerEnd(e.pointerId,end); // only ever remove OUR handler
   if(epoch!==input.epoch||e.pointerId!==activeId)return;
   activeId=null;epoch=-1;
   input.btnIds.delete(e.pointerId);if(up)up(e.pointerId);};
@@ -1156,13 +1172,13 @@ bindButton('bdash',pid=>{input.dash=true;input.dashId=pid;tryDash(input.x||joyVe
   joyVec={x:dx/38,y:dy/38};}
  joy.addEventListener('pointerdown',e=>{e.preventDefault();
   if(id!==null)return; // a second finger never steals the joystick
-  id=e.pointerId;epoch=input.epoch;input.joyId=id;pointerEnds.set(id,end);
+  id=e.pointerId;epoch=input.epoch;input.joyId=id;registerPointerEnd(id,end);
   try{joy.setPointerCapture(id);}catch(err){}set(e);});
  joy.addEventListener('pointermove',e=>{if(e.pointerId===id&&epoch===input.epoch){e.preventDefault();set(e);}});
  // belt-and-braces for older mobile browsers: stop scroll/zoom stealing the drag
  joy.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
  joy.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
- const end=e=>{pointerEnds.delete(e.pointerId); // never leave a stale id registered
+ const end=e=>{unregisterPointerEnd(e.pointerId,end); // only ever remove OUR handler
   if(e.pointerId===id&&epoch===input.epoch){id=null;epoch=-1;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
  joy.addEventListener('pointerup',end);joy.addEventListener('pointercancel',end);
  // Capture can be lost without up/cancel (browser gesture, element
@@ -1173,11 +1189,13 @@ bindButton('bdash',pid=>{input.dash=true;input.dashId=pid;tryDash(input.x||joyVe
 // finger's pointerup/pointercancel lands off-element and the control
 // never hears it — Dash/joystick would stick. Route it to the owning
 // control's release handler; other fingers are untouched.
-const pageRelease=e=>{const f=pointerEnds.get(e.pointerId);pointerEnds.delete(e.pointerId);if(f)f(e);
- if(input.dashId===e.pointerId){input.dash=false;input.dashId=null;}
- if(input.joyId===e.pointerId){input.joyId=null;joyVec={x:0,y:0};
-  if(input.resetJoy)input.resetJoy();
-  const st=document.getElementById('stick');if(st){st.style.left='32px';st.style.top='32px';}}};
+const pageRelease=e=>{const s=pointerEnds.get(e.pointerId);
+ // Route ONLY to handlers registered for this exact pointerId; each one
+ // re-checks ownership. Never touch another control's handler/state: a
+ // release landing on Talk/joystick must not kill Dash (Codex P1).
+ if(s){pointerEnds.delete(e.pointerId);[...s].forEach(f=>f(e));return;}
+ // No handler registered (already ended on-element): nothing to clean.
+};
 addEventListener('pointerup',pageRelease);
 addEventListener('pointercancel',pageRelease);
 // ---------- shot presets (screenshot composition) ----------
@@ -1378,7 +1396,37 @@ function runTest(){
  log.push('mapDiamondClearOfLabels='+(!!md.diamond&&!inLabel(md.diamond,8)),
   'mapPlayerClearOfNotes='+(!!md.playerSpot&&md.playerSpot[1]+15<=md.bandTop),
   'mapPlayerClearOfLabels='+(!inLabel(md.playerSpot,15)));
+ // Ordinary position: stand right at the tracked gem — the player disc
+ // must not cover the tracked diamond (Codex P1).
+ go(opals[11].x,opals[11].y);drawMap(0);
+ const md2=window.__mapDebug||{};
+ log.push('mapDiamondClearOfPlayer='+(!!md2.diamond&&!!md2.playerSpot&&
+  Math.hypot(md2.diamond[0]-md2.playerSpot[0],md2.diamond[1]-md2.playerSpot[1])>15+8));
  opals[11].got=true;
+ // Cross-control release (Codex P1): capture never took effect, so the
+ // Dash finger's release lands on Talk / joystick. That must route to
+ // Dash's own handler only — not delete it and leave dash dead.
+ const talkEl=document.getElementById('bact');
+ player.dashCd=0;dashEl.dispatchEvent(pe('pointerdown',71,0,0));
+ talkEl.dispatchEvent(pe('pointerup',71,0,0)); // bubbles to pageRelease
+ const crossTalkClears=(input.dash===false&&input.dashId===null);
+ dashEl.dispatchEvent(pe('pointerdown',72,0,0));
+ log.push('crossTalkReleaseClearsDash='+crossTalkClears,
+  'dashRepressAfterCrossTalk='+(input.dash===true&&input.dashId===72));
+ dashEl.dispatchEvent(pe('pointerup',72,0,0));
+ player.dashCd=0;dashEl.dispatchEvent(pe('pointerdown',73,0,0));
+ joyEl.dispatchEvent(pe('pointerup',73,jx,jy)); // release lands on joystick
+ const crossJoyClears=(input.dash===false&&input.dashId===null);
+ dashEl.dispatchEvent(pe('pointerdown',74,0,0));
+ log.push('crossJoyReleaseClearsDash='+crossJoyClears,
+  'dashRepressAfterCrossJoy='+(input.dash===true&&input.dashId===74));
+ dashEl.dispatchEvent(pe('pointerup',74,0,0));
+ // And a different finger lifting on Talk must not disturb a held Dash.
+ player.dashCd=0;dashEl.dispatchEvent(pe('pointerdown',75,0,0));
+ talkEl.dispatchEvent(pe('pointerdown',76,0,0));
+ talkEl.dispatchEvent(pe('pointerup',76,0,0));
+ log.push('talkLiftKeepsHeldDash='+(input.dash===true&&input.dashId===75));
+ dashEl.dispatchEvent(pe('pointerup',75,0,0));
  // mobile layout sanity: dash button + joystick exist with pointer handlers
  log.push('touchUI='+(!!document.getElementById('bdash')&&!!joyEl));
  const el=document.createElement('div');el.id='testlog';el.textContent='TEST '+log.join(' ');
