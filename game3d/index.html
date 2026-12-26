@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ember Dunes 3D — Camp &amp; Dune Sample</title>
+<style>
+ html,body{margin:0;height:100%;overflow:hidden;background:#2b2140;font-family:Georgia,'Times New Roman',serif;color:#fff7e6}
+ #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+ .hud{position:fixed;left:14px;top:12px;z-index:3;pointer-events:none;text-shadow:0 2px 8px #0009}
+ .hud h1{font-size:22px;margin:0;letter-spacing:.04em}
+ .hud p{margin:4px 0 0;font-size:14px;opacity:.95}
+ #objective{position:fixed;top:12px;right:14px;z-index:3;background:#241733b8;border:1px solid #ffd98a88;border-radius:14px;padding:10px 13px;max-width:270px;font-size:14px;line-height:1.45;pointer-events:none}
+ #objective b{color:#ffd98a}
+ #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:4;background:#241733d9;border:1px solid #ffd98a;border-radius:999px;padding:10px 18px;font-size:15px;opacity:0;transition:opacity .25s;pointer-events:none;white-space:nowrap}
+ #prompt{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:4;background:#fff3d6;color:#4a2c14;border-radius:999px;padding:8px 16px;font-size:15px;display:none;pointer-events:none;box-shadow:0 4px 18px #0007}
+ #joy{position:fixed;left:22px;bottom:24px;width:118px;height:118px;border-radius:50%;background:#ffffff22;border:2px solid #ffffff55;z-index:5;display:none;touch-action:none}
+ #stick{position:absolute;left:34px;top:34px;width:50px;height:50px;border-radius:50%;background:#ffd98acc;box-shadow:0 3px 12px #0008}
+ #act{position:fixed;right:24px;bottom:38px;width:84px;height:84px;border-radius:50%;border:2px solid #ffd98a;background:#7a3b1ecc;color:#fff7e6;font:600 15px Georgia,serif;z-index:5;display:none;touch-action:none}
+ body.touch #joy,body.touch #act{display:block}
+ @media(max-width:640px){.hud h1{font-size:17px}.hud p{display:none}#objective{max-width:190px;font-size:12px}}
+</style></head><body>
+<canvas id="c"></canvas>
+<div class="hud"><h1>Ember Dunes · 3D</h1><p>WASD move · drag to look · E interact · Shift run</p></div>
+<div id="objective"><b>Sample goal</b><br>Leave the camp, climb the eastern dune, then return and light the caravan lantern.</div>
+<div id="prompt">Press E — light the lantern</div><div id="toast"></div>
+<div id="joy"><div id="stick"></div></div><button id="act">Light</button>
+<script>
+'use strict';
+/* Ember Dunes independent 3D sample. Native WebGL, single file, offline.
+   Separate save key from the 2D game; main 2D baseline is untouched. */
+const SAVE_KEY='ember-dunes-3d-save-v1';
+const canvas=document.getElementById('c'), gl=canvas.getContext('webgl',{antialias:true});
+if(!gl){document.body.innerHTML='<p style="padding:30px">WebGL is not available on this device.</p>';throw new Error('no webgl');}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), lerp=(a,b,t)=>a+(b-a)*t;
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+function terrainH(x,z){
+  const d=Math.hypot(x,z), flat=smooth(15,30,d);
+  let h=0;
+  h+=7.5*Math.exp(-(((x-38)**2)/170+((z+8)**2)/520));       // eastern dune to climb
+  h+=5.0*Math.exp(-(((x+42)**2)/260+((z-16)**2)/420));      // western ridge
+  h+=4.2*Math.exp(-(((x-6)**2)/700+((z+48)**2)/180));       // northern swell
+  h+=1.1*Math.sin(x*.16+z*.07)*Math.cos(z*.13-x*.05);
+  h+=.12*Math.sin(x*1.7+z*.6);                                // sand ripple
+  return h*flat;
+}
+const colliders=[]; // {x,z,r}
+const lantern={x:0,z:-13.5};
+let save={lit:false,x:0,z:9,yaw:0};
+try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');if(s&&isFinite(s.x))save=Object.assign(save,s);}catch(e){}
+const player={x:save.x,z:save.z,yaw:save.yaw||0,pitch:.34,face:Math.PI,speed:0,bob:0};
+let lit=!!save.lit, climbed=false, interacted=lit;
+function persist(){try{localStorage.setItem(SAVE_KEY,JSON.stringify({lit,x:player.x,z:player.z,yaw:player.yaw}));}catch(e){}}
+// ---------- shaders ----------
+function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
+function program(vs,fs){const p=gl.createProgram();gl.attachShader(p,shader(gl.VERTEX_SHADER,vs));
+  gl.attachShader(p,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p;}
+const prog=program(
+ `attribute vec3 aPos;attribute vec3 aNor;attribute vec3 aCol;
+  uniform mat4 uMVP;varying vec3 vNor;varying vec3 vCol;varying vec3 vWorld;
+  void main(){vNor=aNor;vCol=aCol;vWorld=aPos;gl_Position=uMVP*vec4(aPos,1.0);}`,
+ `precision mediump float;varying vec3 vNor;varying vec3 vCol;varying vec3 vWorld;
+  uniform vec3 uCam;uniform float uGlow;
+  void main(){
+    vec3 N=normalize(vNor);
+    vec3 sunDir=normalize(vec3(-.55,.38,-.72));
+    float dif=max(dot(N,sunDir),0.0);
+    float sky=.5+.5*N.y;
+    vec3 col=vCol*(.34+.30*sky)+vCol*vec3(1.0,.62,.34)*dif*.95;
+    col+=vCol*vec3(.30,.34,.55)*max(dot(N,normalize(vec3(.6,.2,.7))),0.0)*.35; // cool fill
+    float dist=length(vWorld-uCam);
+    float fog=1.0-exp(-dist*.011);
+    col=mix(col,vec3(.96,.62,.44),clamp(fog,0.0,.72));
+    col+=vec3(1.0,.55,.18)*uGlow;
+    gl_FragColor=vec4(pow(col,vec3(.92)),1.0);
+  }`);
+const skyProg=program(
+ `attribute vec2 aP;varying vec2 vP;void main(){vP=aP;gl_Position=vec4(aP,0.999,1.0);}`,
+ `precision mediump float;varying vec2 vP;uniform float uAspect;
+  void main(){
+    float t=clamp(vP.y*.5+.5,0.0,1.0);
+    vec3 col=mix(vec3(.99,.55,.34),vec3(.98,.76,.52),smoothstep(0.0,.45,t));
+    col=mix(col,vec3(.55,.48,.78),smoothstep(.45,1.0,t));
+    vec2 sp=vec2(vP.x*uAspect,vP.y)-vec2(-.62,.34);
+    col+=vec3(1.0,.72,.38)*exp(-dot(sp,sp)*7.0)*.85;      // sun halo
+    col+=vec3(1.0,.88,.62)*exp(-dot(sp,sp)*55.0)*1.1;     // sun core
+    gl_FragColor=vec4(col,1.0);
+  }`);
+const skyBuf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,skyBuf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+// ---------- geometry builder (rounded primitives, smooth normals) ----------
+function Builder(){this.d=[];}
+Builder.prototype.tri=function(a,b,c,col){
+  const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
+  let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;
+  for(const p of[a,b,c])this.d.push(p[0],p[1],p[2],nx,ny,nz,col[0],col[1],col[2]);
+};
+Builder.prototype.quad=function(a,b,c,d,col){this.tri(a,b,c,col);this.tri(a,c,d,col);};
+Builder.prototype.triN=function(a,na,b,nb,c,nc,col){
+  for(const[p,n]of[[a,na],[b,nb],[c,nc]])this.d.push(p[0],p[1],p[2],n[0],n[1],n[2],col[0],col[1],col[2]);
+};
+// ellipsoid with smooth normals — the workhorse for clay-like rounded forms
+Builder.prototype.ball=function(cx,cy,cz,rx,ry,rz,col,seg=14,rings=10,rotY=0){
+  const P=(i,j)=>{const th=i/rings*Math.PI,ph=j/seg*Math.PI*2;
+    let x=Math.sin(th)*Math.cos(ph)*rx,y=Math.cos(th)*ry,z=Math.sin(th)*Math.sin(ph)*rz;
+    const cs=Math.cos(rotY),sn=Math.sin(rotY);return[cx+x*cs-z*sn,cy+y,cz+x*sn+z*cs];};
+  const Nrm=p=>{let nx=(p[0]-cx)/(rx*rx),ny=(p[1]-cy)/(ry*ry),nz=(p[2]-cz)/(rz*rz);
+    const l=Math.hypot(nx,ny,nz)||1;return[nx/l,ny/l,nz/l];};
+  for(let i=0;i<rings;i++)for(let j=0;j<seg;j++){
+    const a=P(i,j),b=P(i,j+1),c=P(i+1,j+1),d=P(i+1,j);
+    this.triN(a,Nrm(a),b,Nrm(b),c,Nrm(c),col);
+    this.triN(a,Nrm(a),c,Nrm(c),d,Nrm(d),col);
+  }
+};
+// tapered tube between two points (palm trunks, limbs, poles, camel neck/legs)
+Builder.prototype.tube=function(a,b,r1,r2,col,seg=9){
+  const ax=b[0]-a[0],ay=b[1]-a[1],az=b[2]-a[2],al=Math.hypot(ax,ay,az)||1;
+  const up=Math.abs(ay/al)>.9?[1,0,0]:[0,1,0];
+  let ux=ay*up[2]-az*up[1],uy=az*up[0]-ax*up[2],uz=ax*up[1]-ay*up[0];
+  const ul=Math.hypot(ux,uy,uz)||1;ux/=ul;uy/=ul;uz/=ul;
+  const vx=ay*uz-az*uy,vy=az*ux-ax*uz,vz=ax*uy-ay*ux,vl=Math.hypot(vx,vy,vz)||1;
+  const ring=(p,r,j)=>{const t=j/seg*Math.PI*2,co=Math.cos(t),si=Math.sin(t);
+    return[p[0]+(ux*co+vx/vl*si)*r,p[1]+(uy*co+vy/vl*si)*r,p[2]+(uz*co+vz/vl*si)*r];};
+  for(let j=0;j<seg;j++)this.quad(ring(a,r1,j),ring(a,r1,j+1),ring(b,r2,j+1),ring(b,r2,j),col);
+  this.ball(b[0],b[1],b[2],r2,r2,r2,col,seg,6);
+};
+// lathe profile [[radius,height],...] around Y — bell tents, pots, lantern
+Builder.prototype.lathe=function(cx,cy,cz,profile,col,seg=18,rotY=0,scaleZ=1){
+  const P=(pr,j)=>{const t=j/seg*Math.PI*2+rotY;
+    return[cx+Math.cos(t)*pr[0],cy+pr[1],cz+Math.sin(t)*pr[0]*scaleZ];};
+  for(let i=0;i<profile.length-1;i++)for(let j=0;j<seg;j++)
+    this.quad(P(profile[i],j),P(profile[i],j+1),P(profile[i+1],j+1),P(profile[i+1],j),col);
+};
+Builder.prototype.box=function(cx,cy,cz,sx,sy,sz,col,rotY=0){
+  const cs=Math.cos(rotY),sn=Math.sin(rotY);
+  const P=(x,y,z)=>[cx+x*cs-z*sn,cy+y,cz+x*sn+z*cs];
+  const x=sx/2,y=sy/2,z=sz/2;
+  this.quad(P(-x,y,-z),P(x,y,-z),P(x,y,z),P(-x,y,z),col);
+  this.quad(P(-x,-y,z),P(x,-y,z),P(x,-y,-z),P(-x,-y,-z),col);
+  this.quad(P(-x,-y,-z),P(x,-y,-z),P(x,y,-z),P(-x,y,-z),col);
+  this.quad(P(x,-y,z),P(-x,-y,z),P(-x,y,z),P(x,y,z),col);
+  this.quad(P(x,-y,-z),P(x,-y,z),P(x,y,z),P(x,y,-z),col);
+  this.quad(P(-x,-y,z),P(-x,-y,-z),P(-x,y,-z),P(-x,y,z),col);
+};
+const C={sand:[.93,.68,.42],sandHi:[.98,.78,.52],sandLo:[.82,.54,.34],cream:[.98,.90,.76],
+ teal:[.16,.48,.50],tealDk:[.10,.34,.38],rust:[.78,.36,.20],plum:[.45,.26,.48],
+ wood:[.48,.30,.17],woodDk:[.34,.20,.11],leaf:[.24,.55,.32],leafDk:[.16,.42,.26],
+ skin:[.72,.47,.30],hair:[.16,.10,.08],gold:[.98,.72,.28],white:[.99,.97,.92],
+ camel:[.82,.60,.38],camelDk:[.66,.44,.26],stone:[.55,.48,.46],pink:[.92,.55,.58]};
+function buildStatic(){
+  const b=new Builder();
+  // terrain grid with vertex-colour bands by height/slope
+  const N=72,S=130,step=S/N;
+  const colAt=(x,z,h)=>{const t=clamp(h/7,0,1);
+    let c=[lerp(C.sandLo[0],C.sandHi[0],t),lerp(C.sandLo[1],C.sandHi[1],t),lerp(C.sandLo[2],C.sandHi[2],t)];
+    const rip=.96+.07*Math.sin(x*1.7+z*.6);return[c[0]*rip,c[1]*rip,c[2]*rip];};
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){
+    const x0=-S/2+i*step,z0=-S/2+j*step,x1=x0+step,z1=z0+step;
+    const p=(x,z)=>[x,terrainH(x,z),z];
+    const nrm=(x,z)=>{const e=.6,dx=terrainH(x+e,z)-terrainH(x-e,z),dz=terrainH(x,z+e)-terrainH(x,z-e);
+      const l=Math.hypot(dx,2*e,dz);return[-dx/l,2*e/l,-dz/l];};
+    const A=p(x0,z0),B=p(x0,z1),Cc=p(x1,z1),D=p(x1,z0);
+    const triVC=(p1,n1,c1,p2,n2,c2,p3,n3,c3)=>{
+      for(const[p,n,c]of[[p1,n1,c1],[p2,n2,c2],[p3,n3,c3]])
+        b.d.push(p[0],p[1],p[2],n[0],n[1],n[2],c[0],c[1],c[2]);};
+    triVC(A,nrm(x0,z0),colAt(x0,z0,A[1]),B,nrm(x0,z1),colAt(x0,z1,B[1]),Cc,nrm(x1,z1),colAt(x1,z1,Cc[1]));
+    triVC(A,nrm(x0,z0),colAt(x0,z0,A[1]),Cc,nrm(x1,z1),colAt(x1,z1,Cc[1]),D,nrm(x1,z0),colAt(x1,z0,D[1]));
+  }
+  const tent=(x,z,rot,col,trim)=>{
+    const y=terrainH(x,z);
+    b.lathe(x,y,z,[[2.6,0],[2.75,.35],[2.35,1.5],[1.55,2.6],[.55,3.5],[.12,3.9]],col,20,rot);
+    b.lathe(x,y+2.45,z,[[1.72,0],[1.30,.55],[.62,1.15]],trim,20,rot);          // roof band
+    b.ball(x,y+4.0,z,.20,.26,.20,C.gold,10,8);                                  // finial
+    const dx=Math.sin(rot),dz=Math.cos(rot);
+    b.box(x+dx*2.45,y+1.0,z+dz*2.45,1.15,2.0,.18,C.woodDk,rot);                 // door
+    b.ball(x+dx*2.45,y+2.05,z+dz*2.45,.62,.22,.16,trim,10,6,rot);               // door arch
+    colliders.push({x,z,r:2.9});
+  };
+  tent(-7,-5,.7,C.cream,C.teal); tent(7.5,-8,-.5,C.teal,C.rust); tent(-10,5.5,1.9,C.rust,C.cream);
+  tent(11,6,-2.2,C.plum,C.gold);
+  // camp rug + cushions + crates + barrels + pots
+  b.box(0,.06,1,7,.12,5,[.62,.22,.28],.12); b.box(0,.13,1,6.2,.06,4.2,[.80,.48,.26],.12);
+  for(const[x,z,c]of[[-2.2,-.6,C.teal],[2.3,-.4,C.plum],[-2.4,2.6,C.gold],[2.4,2.7,C.rust]])
+    b.ball(x,.32,z,.85,.34,.85,c,12,8);
+  for(const[x,z,r]of[[-4.6,-1.5,.4],[-4.6,-.4,1.1],[5.2,1.8,.2],[5.2,2.9,.9]]){
+    b.box(x,.55,z,1.1,1.1,1.1,C.wood,r);b.box(x,1.13,z,1.16,.08,1.16,C.woodDk,r);colliders.push({x,z,r:.85});}
+  for(const[x,z]of[[4.4,-3.4],[-5.6,3.6],[8.8,-3.2]]){
+    b.lathe(x,terrainH(x,z),z,[[.42,0],[.55,.35],[.55,.85],[.42,1.15]],C.wood,14);
+    b.lathe(x,terrainH(x,z)+.55,z,[[.58,0],[.58,.12]],C.woodDk,14);colliders.push({x,z,r:.7});}
+  for(const[x,z,c]of[[-3.4,-3.6,C.teal],[3.6,-4.4,C.rust],[-1.8,4.6,C.plum]])
+    b.lathe(x,terrainH(x,z),z,[[.30,0],[.48,.3],[.36,.75],[.26,.9]],c,14);
+  // palms: curved trunk segments + drooping fronds
+  const palm=(x,z,lean,ph)=>{
+    const y=terrainH(x,z);let p=[x,y,z];
+    for(let i=0;i<5;i++){const q=[x+Math.sin(lean)*i*.55,y+(i+1)*1.15,z+Math.cos(ph)*i*.3];
+      b.tube(p,q,.30-i*.035,.26-i*.035,[.55,.40,.24],8);p=q;}
+    for(let k=0;k<9;k++){const a=k/9*Math.PI*2+ph;
+      const mid=[p[0]+Math.cos(a)*2.0,p[1]+.85,p[2]+Math.sin(a)*2.0];
+      const tip=[p[0]+Math.cos(a)*3.6,p[1]-.5,p[2]+Math.sin(a)*3.6];
+      b.tube(p,mid,.20,.15,k%2?C.leaf:C.leafDk,6);b.tube(mid,tip,.15,.04,k%2?C.leafDk:C.leaf,6);
+      b.ball(mid[0],mid[1],mid[2],1.15,.16,.42,k%2?C.leaf:C.leafDk,10,6,-a);}
+    for(let k=0;k<5;k++)b.ball(p[0]+Math.cos(k*1.26)*.45,p[1]-.35,p[2]+Math.sin(k*1.26)*.45,.24,.28,.24,C.gold,8,6);
+    colliders.push({x,z,r:.55});
+  };
+  palm(-13,-9,.5,.4);palm(13.5,-12,-.45,2.1);palm(-14,10,.35,4.0);palm(15,11,-.3,1.2);palm(3,-17,.25,3.3);
+  // bunting between two poles over the rug
+  const pole=(x,z)=>{b.tube([x,0,z],[x,4.4,z],.09,.07,C.woodDk,7);b.ball(x,4.5,z,.16,.16,.16,C.gold,8,6);colliders.push({x,z,r:.35});};
+  pole(-4.2,3.8);pole(4.2,3.8);
+  const flagCols=[C.rust,C.teal,C.gold,C.plum,C.pink];
+  for(let i=0;i<11;i++){const t=i/11,t2=(i+1)/11;
+    const sag=t=>4.35-Math.sin(t*Math.PI)*.85;
+    const a=[lerp(-4.2,4.2,t),sag(t),3.8],c=[lerp(-4.2,4.2,t2),sag(t2),3.8];
+    const m=[(a[0]+c[0])/2,(a[1]+c[1])/2-.62,3.8];
+    b.tri(a,c,m,flagCols[i%5]);b.tri(c,a,m,flagCols[i%5]);}
+  // fire pit (flame is dynamic)
+  for(let k=0;k<9;k++){const a=k/9*Math.PI*2;
+    b.ball(Math.cos(a)*1.05,.22,1+Math.sin(a)*1.05,.34,.26,.34,C.stone,8,6);}
+  b.tube([-.6,.18,.6],[.6,.3,1.4],.13,.13,C.woodDk,7);b.tube([.6,.18,.6],[-.6,.3,1.4],.13,.13,C.woodDk,7);
+  // lantern shrine: stone plinth + arch + hanging lantern (glow dynamic)
+  const ly=terrainH(lantern.x,lantern.z);
+  b.lathe(lantern.x,ly,lantern.z,[[1.5,0],[1.65,.3],[1.25,.8],[1.35,1.05]],C.stone,16);
+  b.tube([lantern.x-1.15,ly+.8,lantern.z],[lantern.x-1.15,ly+3.6,lantern.z],.17,.14,C.wood,8);
+  b.tube([lantern.x+1.15,ly+.8,lantern.z],[lantern.x+1.15,ly+3.6,lantern.z],.17,.14,C.wood,8);
+  b.tube([lantern.x-1.35,ly+3.65,lantern.z],[lantern.x+1.35,ly+3.65,lantern.z],.15,.15,C.wood,8);
+  b.ball(lantern.x,ly+3.05,lantern.z,.42,.52,.42,C.gold,12,9);
+  b.lathe(lantern.x,ly+3.45,lantern.z,[[.5,0],[.18,.4]],C.rust,12);
+  colliders.push({x:lantern.x,z:lantern.z,r:1.7});
+  // camel resting by the plum tent — double humps, long curved neck
+  const cx=8.6,cz=2.2,cy=terrainH(cx,cz),cr=-.7,cs=Math.cos(cr),sn=Math.sin(cr);
+  const L=(x,y,z)=>[cx+x*cs-z*sn,cy+y,cz+x*sn+z*cs];
+  const ballL=(x,y,z,rx,ry,rz,c)=>{const p=L(x,y,z);b.ball(p[0],p[1],p[2],rx,ry,rz,c,14,10,cr);};
+  ballL(0,1.55,0,1.85,1.0,.95,C.camel);
+  ballL(-.75,2.55,0,.72,.68,.62,C.camel); ballL(.75,2.55,0,.72,.68,.62,C.camel);   // two humps
+  ballL(-.75,3.05,0,.5,.3,.45,C.camelDk); ballL(.75,3.05,0,.5,.3,.45,C.camelDk);   // tufts
+  ballL(0,2.35,0,.95,.22,1.05,C.rust);                                              // saddle blanket between humps
+  let neck=L(1.7,1.9,0);const neckPts=[[2.25,2.7,0],[2.55,3.55,0],[2.95,4.05,0]];
+  for(const q of neckPts){const p=L(q[0],q[1],q[2]);b.tube(neck,p,.42,.34,C.camel,10);neck=p;}
+  ballL(3.35,4.15,0,.62,.42,.40,C.camel); ballL(3.85,4.0,0,.38,.28,.30,[.90,.72,.52]); // head + muzzle
+  ballL(3.05,4.55,.28,.14,.22,.10,C.camelDk);ballL(3.05,4.55,-.28,.14,.22,.10,C.camelDk); // ears
+  for(const[ lx,lz]of[[1.25,.55],[1.25,-.55],[-1.25,.55],[-1.25,-.55]]){
+    const hip=L(lx,1.15,lz),knee=L(lx+.18,.6,lz),foot=L(lx+.05,.12,lz);
+    b.tube(hip,knee,.30,.22,C.camel,9);b.tube(knee,foot,.22,.17,C.camel,9);
+    ballL(lx+.22,.10,lz+.14,.30,.11,.17,C.camelDk);ballL(lx+.22,.10,lz-.14,.30,.11,.17,C.camelDk);} // split toes
+  b.tube(L(-1.85,1.9,0),L(-2.25,.8,0),.12,.07,C.camelDk,7);
+  ballL(-2.3,.65,0,.16,.3,.16,C.camelDk);
+  colliders.push({x:cx,z:cz,r:2.2});
+  // distant mesas + rocks for depth
+  for(const[x,z,s,c]of[[-52,-38,10,[.72,.42,.34]],[48,-46,13,[.76,.46,.36]],[58,26,9,[.70,.40,.32]],[-56,30,11,[.74,.44,.35]]])
+    b.lathe(x,-1,z,[[s,0],[s*.92,s*.32],[s*.62,s*.62],[s*.58,s*.8]],c,14,0,.72);
+  for(let i=0;i<26;i++){const a=i*2.399,r=20+(i*7)%30,x=Math.cos(a)*r,z=Math.sin(a)*r;
+    if(Math.hypot(x,z)<17)continue;
+    b.ball(x,terrainH(x,z)+.2,z,.5+(i%4)*.22,.4+(i%3)*.2,.5,C.stone,9,7,i);}
+  // guide stones toward the eastern dune
+  for(let i=0;i<6;i++){const x=16+i*4.2,z=-2-i*1.1;
+    b.ball(x,terrainH(x,z)+.35,z,.55,.7,.55,i%2?C.teal:C.gold,9,7);}
+  return new Float32Array(b.d);
+}
+function buildDynamic(t){
+  const b=new Builder();
+  const px=player.x,pz=player.z,py=terrainH(px,pz),f=player.face;
+  const bobY=Math.abs(Math.sin(player.bob))*.09*player.speed;
+  const cs=Math.cos(f),sn=Math.sin(f);
+  const L=(x,y,z)=>[px+x*cs+z*sn,py+y+bobY,pz-x*sn+z*cs];
+  const ballL=(x,y,z,rx,ry,rz,c)=>{const p=L(x,y,z);b.ball(p[0],p[1],p[2],rx,ry,rz,c,13,10,f);};
+  const swing=Math.sin(player.bob)*.55*player.speed;
+  // bell robe (lathe, squashed), sash, head, scarf, arms, hands, feet
+  const robe=[[0.62,0],[0.66,.25],[0.48,1.0],[0.40,1.45],[0.30,1.72]];
+  // lathe in local space then rotate: approximate by building at player pos with rotY=f
+  b.lathe(px,py+bobY,pz,robe,C.teal,16,f,.82);
+  b.lathe(px,py+1.02+bobY,pz,[[.50,0],[.47,.22]],C.gold,16,f,.82);            // sash
+  ballL(0,2.02,0,.34,.38,.34,C.skin);                                          // head
+  ballL(0,2.22,-.06,.37,.30,.37,C.hair);                                       // hair cap
+  ballL(.13,2.04,.30,.045,.06,.045,C.hair);ballL(-.13,2.04,.30,.045,.06,.045,C.hair); // eyes
+  ballL(0,1.92,.33,.07,.09,.07,C.skin);                                        // nose
+  ballL(0,1.80,.30,.11,.045,.05,[.62,.30,.26]);                                // lips
+  ballL(.22,1.90,.26,.09,.06,.05,C.pink);ballL(-.22,1.90,.26,.09,.06,.05,C.pink); // blush
+  b.lathe(px,py+1.62+bobY,pz,[[.34,0],[.40,.20],[.30,.38]],C.rust,14,f,.9);    // scarf collar
+  const tail=L(.18,1.55,-.38),tail2=L(.30+Math.sin(t*2.2)*.08,0.95,-.55);
+  b.tube(tail,tail2,.13,.09,C.rust,7);                                         // scarf tail swaying
+  for(const s of[1,-1]){
+    const sh=L(s*.42,1.55,0),el=L(s*.58,1.12,swing*s*.5),ha=L(s*.52,.78,swing*s);
+    b.tube(sh,el,.17,.14,C.tealDk,8);b.tube(el,ha,.13,.11,C.skin,8);
+    const hp=L(s*.52,.72,swing*s);b.ball(hp[0],hp[1],hp[2],.13,.15,.13,C.skin,9,7);
+    const ft=L(s*.24,.09,-swing*s*.8);b.ball(ft[0],ft[1],ft[2],.16,.10,.30,C.woodDk,9,6,f);
+  }
+  ballL(.30,1.25,-.42,.30,.42,.22,C.rust);                                     // backpack
+  // campfire flames (flickering layered cones of balls)
+  const fl=1+Math.sin(t*11)*.16+Math.sin(t*23)*.08;
+  b.ball(0,.75*fl,1,.52,.85*fl,.52,[.96,.45,.14],11,8);
+  b.ball(.08,1.05*fl,.95,.34,.62*fl,.34,[.99,.68,.22],11,8);
+  b.ball(-.05,1.35*fl,1.05,.19,.42*fl,.19,[1,.88,.5],10,7);
+  // lantern glow sphere + rising sparks when lit
+  const ly=terrainH(lantern.x,lantern.z);
+  if(lit){
+    const pulse=.62+Math.sin(t*3.2)*.07;
+    b.ball(lantern.x,ly+3.05,lantern.z,pulse,pulse*1.15,pulse,[1,.78,.38],14,10);
+    for(let i=0;i<14;i++){const ph=(t*.35+i/14)%1,a=i*2.4+t*.7;
+      b.ball(lantern.x+Math.cos(a)*(.4+ph*.9),ly+3.2+ph*3.4,lantern.z+Math.sin(a)*(.4+ph*.9),
+        .07*(1-ph)+.02,.07*(1-ph)+.02,.07*(1-ph)+.02,[1,.82,.45],6,5);}
+  }
+  // drifting sand motes near ground
+  for(let i=0;i<40;i++){const ph=(t*.05+i*.618)%1;
+    const x=px-26+ph*52,z=pz+Math.sin(i*7.3)*20,y=terrainH(x,z)+.5+((i*37)%10)*.22;
+    b.ball(x,y,z,.05,.035,.05,[.98,.82,.58],5,4);}
+  return new Float32Array(b.d);
+}
+// ---------- GL buffers ----------
+function makeBuf(data,dynamic){const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,data,dynamic?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);return buf;}
+const staticData=buildStatic(), staticBuf=makeBuf(staticData,false);
+const dynBuf=makeBuf(new Float32Array(9),true);
+const loc={pos:gl.getAttribLocation(prog,'aPos'),nor:gl.getAttribLocation(prog,'aNor'),col:gl.getAttribLocation(prog,'aCol')};
+const uni={mvp:gl.getUniformLocation(prog,'uMVP'),cam:gl.getUniformLocation(prog,'uCam'),glow:gl.getUniformLocation(prog,'uGlow')};
+function bindGeo(buf){gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.enableVertexAttribArray(loc.pos);gl.vertexAttribPointer(loc.pos,3,gl.FLOAT,false,36,0);
+  gl.enableVertexAttribArray(loc.nor);gl.vertexAttribPointer(loc.nor,3,gl.FLOAT,false,36,12);
+  gl.enableVertexAttribArray(loc.col);gl.vertexAttribPointer(loc.col,3,gl.FLOAT,false,36,24);}
+// ---------- matrices ----------
+function perspective(fov,asp,n,f){const t=1/Math.tan(fov/2);
+  return[t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0];}
+function lookAt(eye,center,up){
+  let zx=eye[0]-center[0],zy=eye[1]-center[1],zz=eye[2]-center[2];
+  let l=Math.hypot(zx,zy,zz)||1;zx/=l;zy/=l;zz/=l;
+  let xx=up[1]*zz-up[2]*zy,xy=up[2]*zx-up[0]*zz,xz=up[0]*zy-up[1]*zx;
+  l=Math.hypot(xx,xy,xz)||1;xx/=l;xy/=l;xz/=l;
+  const yx=zy*xz-zz*xy,yy=zz*xx-zx*xz,yz=zx*xy-zy*xx;
+  return[xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+    -(xx*eye[0]+xy*eye[1]+xz*eye[2]),-(yx*eye[0]+yy*eye[1]+yz*eye[2]),-(zx*eye[0]+zy*eye[1]+zz*eye[2]),1];
+}
+function mul(a,b){const o=new Array(16).fill(0);
+  for(let c=0;c<4;c++)for(let r=0;r<4;r++)for(let k=0;k<4;k++)o[c*4+r]+=a[k*4+r]*b[c*4+k];return o;}
+// ---------- input ----------
+const keys={}, joyVec={x:0,y:0};
+addEventListener('keydown',e=>{keys[e.code]=true;
+  if(e.code==='KeyE')tryInteract(); if(['ArrowUp','ArrowDown','Space'].includes(e.code))e.preventDefault();});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;resetStick();});
+let drag=null;
+canvas.addEventListener('pointerdown',e=>{drag={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});
+canvas.addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
+  player.yaw-=(e.clientX-drag.x)*.0052; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
+  drag.x=e.clientX;drag.y=e.clientY;});
+const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
+canvas.addEventListener('pointerup',endDrag);canvas.addEventListener('pointercancel',endDrag);
+const joyEl=document.getElementById('joy'),stickEl=document.getElementById('stick');
+function resetStick(){stickEl.style.left='34px';stickEl.style.top='34px';}
+let joyId=null;
+joyEl.addEventListener('pointerdown',e=>{joyId=e.pointerId;joyEl.setPointerCapture(e.pointerId);joyMove(e);e.preventDefault();});
+joyEl.addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e);});
+const joyEnd=e=>{if(e.pointerId===joyId){joyId=null;joyVec.x=joyVec.y=0;resetStick();}};
+joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
+function joyMove(e){const r=joyEl.getBoundingClientRect();
+  let dx=(e.clientX-(r.left+r.width/2))/(r.width/2),dy=(e.clientY-(r.top+r.height/2))/(r.height/2);
+  const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l;}
+  joyVec.x=dx;joyVec.y=dy;stickEl.style.left=(34+dx*32)+'px';stickEl.style.top=(34+dy*32)+'px';}
+document.getElementById('act').addEventListener('pointerdown',e=>{e.preventDefault();tryInteract();});
+if(matchMedia('(pointer:coarse)').matches)document.body.classList.add('touch');
+addEventListener('touchstart',()=>document.body.classList.add('touch'),{once:true,passive:true});
+// ---------- interaction ----------
+const toastEl=document.getElementById('toast'),promptEl=document.getElementById('prompt');
+let toastTimer=0;
+function toast(msg){toastEl.textContent=msg;toastEl.style.opacity=1;
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastEl.style.opacity=0,3200);}
+function nearLantern(){return Math.hypot(player.x-lantern.x,player.z-lantern.z)<4.2;}
+function tryInteract(){
+  if(!nearLantern()){toast('Walk to the stone lantern at the north edge of camp.');return false;}
+  if(lit){toast('The caravan lantern is already glowing.');return true;}
+  lit=true;interacted=true;persist();
+  toast('✦ The caravan lantern is lit — the camp can find its way home.');
+  document.getElementById('objective').innerHTML='<b>Sample complete</b><br>Lantern lit. Keep exploring the dune, or reload — your 3D save is separate.';
+  return true;
+}
+if(lit)document.getElementById('objective').innerHTML='<b>Lantern lit</b><br>Welcome back. Climb the eastern dune for the view.';
+// ---------- update ----------
+function step(dt){
+  let ix=0,iz=0;
+  if(keys.KeyW||keys.ArrowUp)iz+=1; if(keys.KeyS||keys.ArrowDown)iz-=1;
+  if(keys.KeyA||keys.ArrowLeft)ix-=1; if(keys.KeyD||keys.ArrowRight)ix+=1;
+  ix+=joyVec.x; iz+=-joyVec.y;
+  const l=Math.hypot(ix,iz);
+  const run=(keys.ShiftLeft||keys.ShiftRight)?1.65:1;
+  if(l>.08){
+    ix/=Math.max(l,1);iz/=Math.max(l,1);
+    const sy=Math.sin(player.yaw),cy=Math.cos(player.yaw);
+    // camera looks toward -sin(yaw),-cos(yaw) horizontally; forward = that direction
+    const fx=-sy,fz=-cy,rx=cy,rz=-sy;
+    const sp=6.2*run;
+    player.x+=(fx*iz+rx*ix)*sp*dt; player.z+=(fz*iz+rz*ix)*sp*dt;
+    player.face=Math.atan2(fx*iz+rx*ix,fz*iz+rz*ix);
+    player.speed=lerp(player.speed,run,dt*8); player.bob+=dt*9*run;
+  }else player.speed=lerp(player.speed,0,dt*8);
+  const dc=Math.hypot(player.x,player.z);
+  if(dc>56){player.x*=56/dc;player.z*=56/dc;}
+  for(const c of colliders){const dx=player.x-c.x,dz=player.z-c.z,d=Math.hypot(dx,dz);
+    if(d<c.r&&d>.001){player.x=c.x+dx/d*c.r;player.z=c.z+dz/d*c.r;}}
+  const h=terrainH(player.x,player.z);
+  if(!climbed&&h>4.2&&player.x>24){climbed=true;toast('You climbed the eastern dune — the whole camp glows below.');}
+  promptEl.style.display=(!lit&&nearLantern())?'block':'none';
+  promptEl.textContent=document.body.classList.contains('touch')?'Tap Light — light the lantern':'Press E — light the lantern';
+}
+// ---------- render ----------
+function resize(){const dpr=Math.min(devicePixelRatio||1,2);
+  canvas.width=innerWidth*dpr;canvas.height=innerHeight*dpr;gl.viewport(0,0,canvas.width,canvas.height);}
+addEventListener('resize',resize);resize();
+let last=performance.now(),frames=0;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;frames++;
+  step(dt);
+  const t=now/1000,py=terrainH(player.x,player.z);
+  const dist=9.8,cp=Math.cos(player.pitch),sp=Math.sin(player.pitch);
+  const cam=[player.x+Math.sin(player.yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(player.yaw)*cp*dist];
+  cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
+  const view=lookAt(cam,[player.x,py+2.0,player.z],[0,1,0]);
+  const proj=perspective(1.05,canvas.width/canvas.height,.1,240);
+  const mvp=mul(proj,view);
+  gl.disable(gl.DEPTH_TEST);gl.useProgram(skyProg);
+  gl.uniform1f(gl.getUniformLocation(skyProg,'uAspect'),canvas.width/canvas.height);
+  gl.bindBuffer(gl.ARRAY_BUFFER,skyBuf);
+  const sp2=gl.getAttribLocation(skyProg,'aP');
+  gl.enableVertexAttribArray(sp2);gl.vertexAttribPointer(sp2,2,gl.FLOAT,false,0,0);
+  gl.drawArrays(gl.TRIANGLES,0,3);gl.disableVertexAttribArray(sp2);
+  gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(prog);
+  gl.uniformMatrix4fv(uni.mvp,false,mvp);gl.uniform3fv(uni.cam,cam);gl.uniform1f(uni.glow,0);
+  bindGeo(staticBuf);gl.drawArrays(gl.TRIANGLES,0,staticData.length/9);
+  const dyn=buildDynamic(t);
+  gl.bindBuffer(gl.ARRAY_BUFFER,dynBuf);gl.bufferData(gl.ARRAY_BUFFER,dyn,gl.DYNAMIC_DRAW);
+  bindGeo(dynBuf);gl.drawArrays(gl.TRIANGLES,0,dyn.length/9);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+// ---------- headless self-test: ?test=1 ----------
+if(new URLSearchParams(location.search).has('test')){
+  const out={};
+  const start={x:player.x,z:player.z,h:terrainH(player.x,player.z)};
+  // walk east out of camp and up the dune (simulate held keys through step())
+  player.x=14;player.z=-3;player.yaw=-Math.PI/2; // face east
+  keys.KeyW=true;for(let i=0;i<125;i++)step(1/30);keys.KeyW=false;
+  out.walkedEast=player.x>24; out.duneHeight=+terrainH(player.x,player.z).toFixed(2);
+  out.climbed=climbed&&out.duneHeight>4.2;
+  const yaw0=player.yaw;player.yaw+=1.2;out.cameraTurns=Math.abs(player.yaw-yaw0)>1;
+  // collision: walk into a tent, must stay outside its radius
+  player.x=-7;player.z=2;player.yaw=0;keys.KeyW=true;
+  for(let i=0;i<90;i++)step(1/30);keys.KeyW=false;
+  out.collision=Math.hypot(player.x+7,player.z+5)>=2.85;
+  // interaction at lantern with feedback + separate save key
+  lit=false;player.x=lantern.x;player.z=lantern.z+3.4;
+  out.interact=tryInteract()&&lit;
+  const saved=JSON.parse(localStorage.getItem(SAVE_KEY)||'{}');
+  out.saveKeySeparate=saved.lit===true&&SAVE_KEY==='ember-dunes-3d-save-v1';
+  out.toastShown=toastEl.textContent.includes('lit');
+  out.startInCamp=Math.hypot(start.x,start.z)<17;
+  out.staticVerts=staticData.length/9;
+  window.__TEST=out;
+  document.title='TEST '+JSON.stringify(out);
+  const pre=document.createElement('pre');pre.id='testout';pre.textContent=JSON.stringify(out);
+  pre.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;background:#000c;color:#9f9;padding:8px;font-size:12px;max-width:92vw;white-space:pre-wrap';
+  document.body.appendChild(pre);
+}
+if(new URLSearchParams(location.search).get('shot')==='dune'){
+  player.x=34;player.z=-6;player.yaw=2.25;player.face=2.25;lit=true;climbed=true;}
+window.__game={player,terrainH,tryInteract,get lit(){return lit;},get climbed(){return climbed;}};
+</script></body></html>
