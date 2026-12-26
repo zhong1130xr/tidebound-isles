@@ -24,7 +24,9 @@ button{font-family:inherit;font-size:17px;background:linear-gradient(#e8833a,#c2
 #dashfill{height:100%;width:100%;background:linear-gradient(90deg,#19b8a6,#ffe3a3);transition:width .08s linear}
 #dashlabel{position:fixed;right:16px;top:148px;z-index:5;color:#fff8e7;font-size:12px;text-shadow:0 1px 4px rgba(0,0,0,.6)}
 @media(pointer:coarse){#touch{display:flex}#hud{max-width:250px}}
-body.map-open #hud,body.map-open #dashbar,body.map-open #dashlabel,body.map-open #touch{display:none!important}
+body.map-open #hud,body.map-open #dashbar,body.map-open #dashlabel,body.map-open #touch,body.map-open #toast{display:none!important}
+#mapclose{position:fixed;right:16px;top:16px;z-index:9;display:none;width:64px;height:64px;border-radius:50%;padding:0;font-size:15px;touch-action:none;user-select:none;-webkit-user-select:none}
+body.map-open #mapclose{display:block}
 #newgame{background:linear-gradient(#fff6df,#ffe3b3);color:#7a3418;margin-left:10px}
 #savestate{font-size:13px;color:#96603a;min-height:18px}
 </style></head><body>
@@ -39,6 +41,7 @@ body.map-open #hud,body.map-open #dashbar,body.map-open #dashlabel,body.map-open
 <div id="win"><div class="card"><h1>💧 The Water Flows</h1><p id="winstats"></p><button id="keep">Keep exploring</button></div></div>
 <div id="dashbar"><div id="dashfill"></div></div><div id="dashlabel">Dash ready · Shift / button</div>
 <div id="touch"><div id="joy"><div id="stick"></div></div><div class="tbtns"><button id="bmap">Map</button><button id="bact">Talk</button><button id="bdash">Dash</button></div></div>
+<button id="mapclose" aria-label="Close map">✕ Close</button>
 <script>
 'use strict';
 const cv=document.getElementById('game'),ctx=cv.getContext('2d');
@@ -769,7 +772,8 @@ function drawMinimap(){
 function drawMap(t){
  ctx.fillStyle='rgba(70,40,20,.55)';ctx.fillRect(0,0,W,H);
  const mw=Math.min(W*.96,980),mh=Math.min(H*.96,760),mx=(W-mw)/2,my=(H-mh)/2;
- const fs=mw<640?.72:1; // P1 map fits small / portrait screens
+ // Scale by height too: short landscape phones cropped title/legend text.
+ const fs=Math.min(mw<640?.72:1,mh<500?.68:mh<620?.85:1);
  ctx.fillStyle='#f4dcab';ctx.beginPath();ctx.roundRect(mx,my,mw,mh,20);ctx.fill();
  ctx.strokeStyle='#a86a2e';ctx.lineWidth=3.4;ctx.stroke();
  ctx.save();ctx.beginPath();ctx.roundRect(mx,my,mw,mh,20);ctx.clip();
@@ -781,11 +785,11 @@ function drawMap(t){
  // soft dune blobs
  for(let i=0;i<14;i++)ell(mx+hash(i*7)*mw,my+hash(i*13)*mh*.55,90,26,'rgba(222,170,100,.30)');
  ctx.fillStyle='#7a3418';ctx.font='bold '+(30*fs)+'px Georgia';ctx.textAlign='center';
- ctx.fillText('Caravan Atlas',mx+mw/2,my+44);
- ctx.font=(mw<640?12:15)+'px Georgia';ctx.fillStyle='#96603a';
- ctx.fillText(mw<640?'— the three oases —':'— the three oases, and every kind road between —',mx+mw/2,my+68);
+ ctx.fillText('Caravan Atlas',mx+mw/2,my+44*fs);
+ ctx.font=((mw<640?12:15)*fs)+'px Georgia';ctx.fillStyle='#96603a';
+ ctx.fillText(mw<640?'— the three oases —':'— the three oases, and every kind road between —',mx+mw/2,my+68*fs);
  ctx.textAlign='left';
- const mapH=mh*.60,ox=mx+mw*.07,oy=my+84,sw=mw*.86/WORLD.w,sh=mapH/WORLD.h;
+ const mapH=mh*.60,ox=mx+mw*.07,oy=my+84*fs,sw=mw*.86/WORLD.w,sh=mapH/WORLD.h;
  const MP=p=>[ox+p.x*sw,oy+p.y*sh];
  // caravan track
  ctx.strokeStyle='rgba(140,90,50,.75)';ctx.lineWidth=3;ctx.setLineDash([7,8]);ctx.beginPath();
@@ -813,24 +817,24 @@ function drawMap(t){
  circStroke(ps[0],ps[1],17,'#8a4a24',2.6);
  poly([[ps[0],ps[1]-13],[ps[0]+9,ps[1]+9],[ps[0]-9,ps[1]+9]],'#0d7a7a');
  // compass
- const cx=mx+mw-(mw<640?40:58),cy=my+52,cr=mw<640?17:24;
+ const cx=mx+mw-118,cy=my+52*fs,cr=mw<640?17:24*fs; // clear of ✕ Close
  circ(cx,cy,cr,'rgba(255,248,230,.9)');circStroke(cx,cy,cr,'#a86a2e',2.2);
  poly([[cx,cy-cr*.8],[cx+cr*.25,cy],[cx,cy+cr*.8],[cx-cr*.25,cy]],'#c2541d');
  ctx.fillStyle='#7a3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('N',cx+cr+6,cy+7);
  // lower band: legend left, journey notes right, progress strip bottom
- const ly=my+mh*.735;
- rr(mx+26,ly,mw*.44,mh*.185,14,'rgba(255,248,230,.92)');
+ const ly=my+mh*.705;
+ rr(mx+26,ly,mw*.44,mh*.20,14,'rgba(255,248,230,.92)');
  ctx.strokeStyle='#c49a5e';ctx.lineWidth=2;ctx.stroke();
- ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Legend',mx+30,ly+32);
+ ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Legend',mx+30,ly+32*fs);
  ctx.font=((mw<640?12.5:15.5)*fs)+'px Georgia';
  const leg=mw<640?[['✦','tracked'],['◆','awake'],['◇','asleep'],['●','opal'],['▲','you'],['- -','track']]
   :[['✦','tracked Sun Opal'],['◆','gate awake'],['◇','gate asleep'],['●','Sun Opal'],['▲','you'],['- -','caravan track']];
  leg.forEach((L,i)=>{const col=i%2,row=Math.floor(i/2);
-  ctx.fillStyle='#b96a2e';ctx.fillText(L[0],mx+30+col*mw*.21,ly+58*fs+row*28*fs);
-  ctx.fillStyle='#5c3418';ctx.fillText(L[1],mx+56+col*mw*.21,ly+58*fs+row*28*fs);});
+  ctx.fillStyle='#b96a2e';ctx.fillText(L[0],mx+30+col*mw*.21,ly+54*fs+row*25*fs);
+  ctx.fillStyle='#5c3418';ctx.fillText(L[1],mx+56+col*mw*.21,ly+54*fs+row*25*fs);});
  const nx=mx+mw*.505;
- rr(nx,ly,mw*.465,mh*.185,14,'rgba(255,248,230,.92)');ctx.stroke();
- ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Journey notes',nx+16,ly+32);
+ rr(nx,ly,mw*.465,mh*.20,14,'rgba(255,248,230,.92)');ctx.stroke();
+ ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Journey notes',nx+16,ly+32*fs);
  ctx.font=((mw<640?12.5:15.5)*fs)+'px Georgia';
  const awakeN=gates.filter(g=>g.awake).length,gotN=opals.filter(o=>o.got).length;
  const notes=mw<640?[
@@ -842,14 +846,14 @@ function drawMap(t){
   '✿ Side quests done: '+sides.filter(s=>s.state===2).length+' / 3',
   near?('➤ Nearest opal: '+Math.round(dist(player.x,player.y,near.x,near.y))+' m away'):'🧭 Every opal found!',
   '≋ Sand devils roam the open flats — dash through!'];
- notes.forEach((n,i)=>ctx.fillText(n,nx+16,ly+66*fs+i*26*fs));
+ notes.forEach((n,i)=>ctx.fillText(n,nx+16,ly+54*fs+i*23*fs));
  // progress strip
- const py2=my+mh-34;
+ const py2=my+mh-24;
  rr(mx+26,py2,mw-52,13,6.5,'rgba(190,140,80,.45)');
  rr(mx+26,py2,(mw-52)*clamp((gotN/12+awakeN/3)/2,0,1),13,6.5,'#159a94');
  ctx.restore();
- ctx.fillStyle='#fff8e7';ctx.font='15px Georgia';ctx.textAlign='center';
- ctx.fillText('M / tap Map to close',W/2,my+mh+26);ctx.textAlign='left';
+ // No canvas hint: the ✕ Close button (and M key) is the affordance, and
+ // a hint line overlapped the title in short landscape viewports.
 }
 // ---------- logic ----------
 function questText(){
@@ -883,9 +887,11 @@ function interact(){
   if(dist(player.x,player.y,g.place.x,g.place.y)<190){
    if(g.awake){toast(g.place.name+' sings with water again. 💧');return;}
    if(player.carried>=4){
-    player.carried-=4;g.awake=true;saveGame();
+    player.carried-=4;g.awake=true;
     toast('💧 '+g.place.name+' wakes! The water flows!',4);
-    if(gates.every(x=>x.awake))winGame();
+    // Third gate: winGame() sets won=true before its single save, so no
+    // intermediate won=false state ever reaches storage.
+    if(gates.every(x=>x.awake))winGame();else saveGame();
    }else toast('The gate sleeps. It needs 4 Sun Opals — you carry '+player.carried+'.');
    return;
   }
@@ -1047,6 +1053,10 @@ function bindButton(id,down,up){
  el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
 }
 bindButton('bmap',()=>{if(started&&!over)setMap(!mapOpen);});
+// Dedicated touch close control: the touch layer is hidden while the atlas
+// is open, so without this a pure-touch player could not close the map.
+bindButton('mapclose',()=>{if(started&&mapOpen)setMap(false);});
+document.getElementById('mapclose').addEventListener('click',()=>{if(started&&mapOpen)setMap(false);});
 bindButton('bact',()=>{if(started&&!mapOpen&&!over)interact();});
 bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVec.y);},
  ()=>{input.dash=false;});
@@ -1059,7 +1069,9 @@ bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVe
   const l=Math.hypot(dx,dy);if(l>38){dx*=38/l;dy*=38/l;}
   stick.style.left=(32+dx)+'px';stick.style.top=(32+dy)+'px';
   joyVec={x:dx/38,y:dy/38};}
- joy.addEventListener('pointerdown',e=>{e.preventDefault();id=e.pointerId;epoch=input.epoch;input.joyId=id;
+ joy.addEventListener('pointerdown',e=>{e.preventDefault();
+  if(id!==null)return; // a second finger never steals the joystick
+  id=e.pointerId;epoch=input.epoch;input.joyId=id;
   try{joy.setPointerCapture(id);}catch(err){}set(e);});
  joy.addEventListener('pointermove',e=>{if(e.pointerId===id&&epoch===input.epoch){e.preventDefault();set(e);}});
  // belt-and-braces for older mobile browsers: stop scroll/zoom stealing the drag
@@ -1067,6 +1079,9 @@ bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVe
  joy.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
  const end=e=>{if(e.pointerId===id&&epoch===input.epoch){id=null;epoch=-1;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
  joy.addEventListener('pointerup',end);joy.addEventListener('pointercancel',end);
+ // Capture can be lost without up/cancel (browser gesture, element
+ // change): treat it as release so movement never sticks on.
+ joy.addEventListener('lostpointercapture',end);
 })();
 // ---------- shot presets (screenshot composition) ----------
 function applyShot(){
@@ -1201,7 +1216,19 @@ function runTest(){
  setMap(true);
  log.push('mapHidesHud='+(document.body.classList.contains('map-open')&&
   getComputedStyle(document.getElementById('hud')).display==='none'));
- setMap(false);
+ // Codex returns: touch close control visible on map, toast cannot cover it
+ const mcEl=document.getElementById('mapclose');
+ toast('cover check',5);
+ log.push('mapCloseVisible='+(getComputedStyle(mcEl).display!=='none'),
+  'toastHiddenOnMap='+(getComputedStyle(document.getElementById('toast')).display==='none'));
+ mcEl.dispatchEvent(pe('pointerdown',21,0,0));
+ log.push('mapCloseWorks='+(mapOpen===false));
+ // second finger cannot steal joystick; lost capture releases it
+ joyEl.dispatchEvent(pe('pointerdown',31,jx,jy));
+ joyEl.dispatchEvent(pe('pointerdown',32,jx-60,jy));
+ log.push('joySecondFingerIgnored='+(input.joyId===31&&joyVec.x>.5));
+ joyEl.dispatchEvent(pe('lostpointercapture',31,jx,jy));
+ log.push('joyLostCaptureClears='+(input.joyId===null&&joyVec.x===0&&joyVec.y===0));
  // mobile layout sanity: dash button + joystick exist with pointer handlers
  log.push('touchUI='+(!!document.getElementById('bdash')&&!!joyEl));
  const el=document.createElement('div');el.id='testlog';el.textContent='TEST '+log.join(' ');
