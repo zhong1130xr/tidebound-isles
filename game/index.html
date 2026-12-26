@@ -24,6 +24,9 @@ button{font-family:inherit;font-size:17px;background:linear-gradient(#e8833a,#c2
 #dashfill{height:100%;width:100%;background:linear-gradient(90deg,#19b8a6,#ffe3a3);transition:width .08s linear}
 #dashlabel{position:fixed;right:16px;top:148px;z-index:5;color:#fff8e7;font-size:12px;text-shadow:0 1px 4px rgba(0,0,0,.6)}
 @media(pointer:coarse){#touch{display:flex}#hud{max-width:250px}}
+body.map-open #hud,body.map-open #dashbar,body.map-open #dashlabel,body.map-open #touch{display:none!important}
+#newgame{background:linear-gradient(#fff6df,#ffe3b3);color:#7a3418;margin-left:10px}
+#savestate{font-size:13px;color:#96603a;min-height:18px}
 </style></head><body>
 <canvas id="game"></canvas>
 <div id="hud"><h1>🏜 Ember Dunes</h1><div id="quest"></div><div id="stats"></div></div>
@@ -31,7 +34,8 @@ button{font-family:inherit;font-size:17px;background:linear-gradient(#e8833a,#c2
 <div id="title"><div class="card"><h1>Ember Dunes</h1><h2>CARAVAN OF THE THREE OASES</h2>
 <p>The desert wells have fallen silent. Guide <b>Zahra</b> across the dunes, gather <b>12 Sun Opals</b>, and wake the three water gates of Qamar, Zafira and Palmshadow.</p>
 <p>WASD / arrows to walk · Shift to dash · E to talk &amp; wake gates · M for the caravan atlas<br>Touch: joystick + buttons. Beware the sand devils!</p>
-<button id="begin">Begin the crossing</button></div></div>
+<p id="savestate"></p>
+<button id="begin">Begin the crossing</button><button id="newgame" style="display:none">New game</button></div></div>
 <div id="win"><div class="card"><h1>💧 The Water Flows</h1><p id="winstats"></p><button id="keep">Keep exploring</button></div></div>
 <div id="dashbar"><div id="dashfill"></div></div><div id="dashlabel">Dash ready · Shift / button</div>
 <div id="touch"><div id="joy"><div id="stick"></div></div><div class="tbtns"><button id="bmap">Map</button><button id="bact">Talk</button><button id="bdash">Dash</button></div></div>
@@ -74,9 +78,12 @@ const player={x:1300,y:1245,dir:1,face:'front',walk:0,moving:false,hp:100,carrie
  dashT:0,dashCd:0,iframeT:0,dashDx:0,dashDy:-1,trail:[]};
 const DASH={dur:.28,cd:1.15,speed:920,iframe:.45};
 // unified input state: keyboard + joystick + buttons all write here, cleared together
-const input={x:0,y:0,dash:false,joyId:null,btnIds:new Set()};
-function clearInput(){input.x=0;input.y=0;input.dash=false;input.joyId=null;input.btnIds.clear();
+const input={x:0,y:0,dash:false,joyId:null,btnIds:new Set(),epoch:0,resetJoy:null};
+// Bumping epoch invalidates every pointer captured before the clear, so a
+// finger held through blur / rotation cannot revive stale joystick state.
+function clearInput(){input.epoch++;input.x=0;input.y=0;input.dash=false;input.joyId=null;input.btnIds.clear();
  for(const k in keys)keys[k]=false;joyVec={x:0,y:0};
+ if(input.resetJoy)input.resetJoy();
  const st=document.getElementById('stick');if(st){st.style.left='32px';st.style.top='32px';}}
 // solid colliders (world coords, filled after layout spread)
 const colliders=[];
@@ -91,6 +98,12 @@ const SAVE_KEY='ember-dunes-save-v2';
 // P0: screenshot presets (?shot=) and self-test (?test=1) must never overwrite
 // the player's real save. Only an explicit test key may be written in test mode.
 function saveGame(key){
+ // P0 (Codex return): sitting on the title screen must never overwrite a
+ // real save. Before Begin, in-memory state is fresh defaults (won=false,
+ // 0 opals), and visibilitychange on refresh/hide used to persist those
+ // defaults over a cleared save. No start, no write — explicit test keys
+ // are the only exception.
+ if(!key&&!started)return false;
  if(!key&&(typeof shot!=='undefined'&&shot||typeof testMode!=='undefined'&&testMode))return false;
  try{localStorage.setItem(key||SAVE_KEY,JSON.stringify({
  x:player.x,y:player.y,hp:player.hp,carried:player.carried,
@@ -107,8 +120,27 @@ function loadGame(key){try{const s=JSON.parse(localStorage.getItem(key||SAVE_KEY
   else{sides[i].state=v.state||0;sides[i].found=!!v.found;}});
  // P0: restore cleared state fully; over stays false so a restored
  // finished game resumes in keep-exploring, not behind a hidden modal.
- won=!!s.won;elapsed=s.elapsed||0;over=false;
+ // Legacy saves written before `won` was persisted have won=false even
+ // though all three gates are awake — waking the third gate IS the win,
+ // so infer it instead of stranding a cleared player as unfinished.
+ won=!!s.won||gates.every(g=>g.awake);elapsed=s.elapsed||0;over=false;
  return true;}catch(e){return false;}}
+// Read-only peek for the title screen: never mutates game state or storage.
+function peekSave(){try{const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');
+ if(!s)return null;
+ const gatesAwake=(s.gates||[]).filter(v=>v).length;
+ return{gatesAwake,opals:(s.opals||[]).filter(v=>v).length,
+  cleared:!!s.won||gatesAwake>=3};
+ }catch(e){return null;}}
+function eraseSave(key){try{localStorage.removeItem(key||SAVE_KEY);return true;}catch(e){return false;}}
+// Fresh-run defaults, used only by the confirmed New game entry.
+function resetState(){
+ player.x=1794;player.y=1930;player.hp=100;player.carried=0;player.dir=1;
+ player.face='front';player.dashT=0;player.dashCd=0;player.iframeT=0;player.trail=[];
+ opals.forEach(o=>o.got=false);gates.forEach(g=>g.awake=false);
+ sides.forEach(s=>{s.state=0;s.found=false;});
+ won=false;over=false;elapsed=0;setMap(false);clearInput();
+}
 // spread the authored layout into a roomier open world (places must not crowd one screen)
 (function(){const SX=1.38,SY=1.55;
  [places,npcs,opals,devils].forEach(list=>list.forEach(o=>{o.x*=SX;o.y*=SY;}));
@@ -519,10 +551,15 @@ function sandDevil(x,y,s,t,intensity){
  for(let i=0;i<130;i++){
   const p=((t*.34)+hash(i*7))%1,ang=p*13+hash(i*13)*TAU+t*2.6;
   const rad=(8+p*86)*s,px=x+Math.cos(ang)*rad,py=y-p*hgt*.96+Math.sin(i)*4;
-  const dirx=-Math.sin(ang),len=(9+p*17)*s;
-  ctx.strokeStyle=i%3?'rgba(196,138,66,'+(.75*intensity*(1-p*.5))+')':'rgba(146,98,48,'+(.8*intensity)+')';
-  ctx.lineWidth=(2.4-p)*s+ .8;
+  const dirx=-Math.sin(ang),len=(7+p*13)*s;
+  // soft two-pass trail: faint wide pass under a thinner core, so grains
+  // read as blowing sand instead of hard scratch line segments
+  ctx.strokeStyle='rgba(206,156,88,'+(.20*intensity*(1-p*.5))+')';
+  ctx.lineWidth=((2.4-p)*s+.8)*2.4;
   ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px-dirx*len,py+len*.22);ctx.stroke();
+  ctx.strokeStyle=i%3?'rgba(196,138,66,'+(.48*intensity*(1-p*.5))+')':'rgba(146,98,48,'+(.52*intensity)+')';
+  ctx.lineWidth=(1.7-p*.7)*s+.6;
+  ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px-dirx*len*.72,py+len*.16);ctx.stroke();
  }
  // ground dust spreading at foot
  for(let i=0;i<12;i++){const p=((t*.5)+i/12)%1;
@@ -545,10 +582,13 @@ function stormOverlay(intensity,t){
  for(let i=0;i<240;i++){
   const speed=.14+hash(i*3)*.2,p=((t*speed)+hash(i*11))%1;
   const px=(1-p)*(W+240)-120,py=hash(i*7)*H*.92+Math.sin(t*3+i)*9;
-  const len=(16+hash(i)*34)*intensity+6;
-  ctx.strokeStyle=i%4?'rgba(198,142,70,'+(.55*intensity)+')':'rgba(150,100,50,'+(.6*intensity)+')';
-  ctx.lineWidth=1.6+hash(i*5)*1.8;
+  const len=(11+hash(i)*24)*intensity+5;
+  ctx.strokeStyle='rgba(210,162,96,'+(.16*intensity)+')';
+  ctx.lineWidth=(1.6+hash(i*5)*1.8)*2.6;
   ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px+len,py+len*.16);ctx.stroke();
+  ctx.strokeStyle=i%4?'rgba(198,142,70,'+(.34*intensity)+')':'rgba(150,100,50,'+(.38*intensity)+')';
+  ctx.lineWidth=1.1+hash(i*5)*1.2;
+  ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px+len*.7,py+len*.11);ctx.stroke();
  }
  // warm vignette + yellowing
  const vg=ctx.createRadialGradient(W/2,H/2,H*.32,W/2,H/2,H*.95);
@@ -742,8 +782,8 @@ function drawMap(t){
  for(let i=0;i<14;i++)ell(mx+hash(i*7)*mw,my+hash(i*13)*mh*.55,90,26,'rgba(222,170,100,.30)');
  ctx.fillStyle='#7a3418';ctx.font='bold '+(30*fs)+'px Georgia';ctx.textAlign='center';
  ctx.fillText('Caravan Atlas',mx+mw/2,my+44);
- ctx.font='15px Georgia';ctx.fillStyle='#96603a';
- ctx.fillText('— the three oases, and every kind road between —',mx+mw/2,my+68);
+ ctx.font=(mw<640?12:15)+'px Georgia';ctx.fillStyle='#96603a';
+ ctx.fillText(mw<640?'— the three oases —':'— the three oases, and every kind road between —',mx+mw/2,my+68);
  ctx.textAlign='left';
  const mapH=mh*.60,ox=mx+mw*.07,oy=my+84,sw=mw*.86/WORLD.w,sh=mapH/WORLD.h;
  const MP=p=>[ox+p.x*sw,oy+p.y*sh];
@@ -761,8 +801,10 @@ function drawMap(t){
     ctx.moveTo(s[0]+24,s[1]-23);ctx.lineTo(s[0]+29.6,s[1]-14);ctx.lineTo(s[0]+24,s[1]-5);ctx.lineTo(s[0]+18.4,s[1]-14);ctx.closePath();ctx.stroke();}}
   ctx.font='bold '+(17*fs)+'px Georgia';
   const tw=ctx.measureText(p.name).width;
-  rr(s[0]-tw/2-9,s[1]-44,tw+18,26,8,'rgba(255,248,230,.94)');
-  ctx.fillStyle='#5c3418';ctx.textAlign='center';ctx.fillText(p.name,s[0],s[1]-26);ctx.textAlign='left';
+  // clamp labels inside the parchment on narrow screens
+  const lx=clamp(s[0],mx+tw/2+14,mx+mw-tw/2-14),ly2=Math.max(s[1],my+118);
+  rr(lx-tw/2-9,ly2-44,tw+18,26,8,'rgba(255,248,230,.94)');
+  ctx.fillStyle='#5c3418';ctx.textAlign='center';ctx.fillText(p.name,lx,ly2-26);ctx.textAlign='left';
  });
  opals.forEach(o=>{if(!o.got){const s=MP(o);circ(s[0],s[1],5.4,'#f2a81e');circ(s[0]-1.6,s[1]-1.6,1.8,'#fff3b0');}});
  const near=nearestOpal();
@@ -771,31 +813,36 @@ function drawMap(t){
  circStroke(ps[0],ps[1],17,'#8a4a24',2.6);
  poly([[ps[0],ps[1]-13],[ps[0]+9,ps[1]+9],[ps[0]-9,ps[1]+9]],'#0d7a7a');
  // compass
- const cx=mx+mw-58,cy=my+52;
- circ(cx,cy,24,'rgba(255,248,230,.9)');circStroke(cx,cy,24,'#a86a2e',2.2);
- poly([[cx,cy-19],[cx+6,cy],[cx,cy+19],[cx-6,cy]],'#c2541d');
- ctx.fillStyle='#7a3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('N',cx+30,cy+7);
+ const cx=mx+mw-(mw<640?40:58),cy=my+52,cr=mw<640?17:24;
+ circ(cx,cy,cr,'rgba(255,248,230,.9)');circStroke(cx,cy,cr,'#a86a2e',2.2);
+ poly([[cx,cy-cr*.8],[cx+cr*.25,cy],[cx,cy+cr*.8],[cx-cr*.25,cy]],'#c2541d');
+ ctx.fillStyle='#7a3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('N',cx+cr+6,cy+7);
  // lower band: legend left, journey notes right, progress strip bottom
  const ly=my+mh*.735;
  rr(mx+26,ly,mw*.44,mh*.185,14,'rgba(255,248,230,.92)');
  ctx.strokeStyle='#c49a5e';ctx.lineWidth=2;ctx.stroke();
- ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Legend',mx+46,ly+32);
- ctx.font=(15.5*fs)+'px Georgia';
- const leg=[['✦','tracked Sun Opal'],['◆','gate awake'],['◇','gate asleep'],['●','Sun Opal'],['▲','you'],['- -','caravan track']];
+ ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Legend',mx+30,ly+32);
+ ctx.font=((mw<640?12.5:15.5)*fs)+'px Georgia';
+ const leg=mw<640?[['✦','tracked'],['◆','awake'],['◇','asleep'],['●','opal'],['▲','you'],['- -','track']]
+  :[['✦','tracked Sun Opal'],['◆','gate awake'],['◇','gate asleep'],['●','Sun Opal'],['▲','you'],['- -','caravan track']];
  leg.forEach((L,i)=>{const col=i%2,row=Math.floor(i/2);
-  ctx.fillStyle='#b96a2e';ctx.fillText(L[0],mx+46+col*mw*.21,ly+62+row*30);
-  ctx.fillStyle='#5c3418';ctx.fillText(L[1],mx+76+col*mw*.21,ly+62+row*30);});
+  ctx.fillStyle='#b96a2e';ctx.fillText(L[0],mx+30+col*mw*.21,ly+58*fs+row*28*fs);
+  ctx.fillStyle='#5c3418';ctx.fillText(L[1],mx+56+col*mw*.21,ly+58*fs+row*28*fs);});
  const nx=mx+mw*.505;
  rr(nx,ly,mw*.465,mh*.185,14,'rgba(255,248,230,.92)');ctx.stroke();
- ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Journey notes',nx+20,ly+32);
- ctx.font=(15.5*fs)+'px Georgia';
+ ctx.fillStyle='#5c3418';ctx.font='bold '+(19*fs)+'px Georgia';ctx.fillText('Journey notes',nx+16,ly+32);
+ ctx.font=((mw<640?12.5:15.5)*fs)+'px Georgia';
  const awakeN=gates.filter(g=>g.awake).length,gotN=opals.filter(o=>o.got).length;
- const notes=[
+ const notes=mw<640?[
+  '💧 Gates '+awakeN+'/3 · ✦ Opals '+gotN+'/12',
+  '✿ Quests done: '+sides.filter(s=>s.state===2).length+'/3',
+  near?('➤ Nearest opal: '+Math.round(dist(player.x,player.y,near.x,near.y))+' m'):'🧭 Every opal found!',
+  '≋ Dash through sand devils!']:[
   '💧 Gates awake: '+awakeN+' / 3   ·   ✦ Sun Opals: '+gotN+' / 12',
   '✿ Side quests done: '+sides.filter(s=>s.state===2).length+' / 3',
   near?('➤ Nearest opal: '+Math.round(dist(player.x,player.y,near.x,near.y))+' m away'):'🧭 Every opal found!',
   '≋ Sand devils roam the open flats — dash through!'];
- notes.forEach((n,i)=>ctx.fillText(n,nx+20,ly+54+i*25));
+ notes.forEach((n,i)=>ctx.fillText(n,nx+16,ly+66*fs+i*26*fs));
  // progress strip
  const py2=my+mh-34;
  rr(mx+26,py2,mw-52,13,6.5,'rgba(190,140,80,.45)');
@@ -944,50 +991,81 @@ addEventListener('keydown',e=>{
  // P0: holding a key must not retrigger toggles/actions (keydown auto-repeat),
  // and the win modal (over) swallows map/interact input until Keep exploring.
  if(e.repeat)return;
- if(k==='m'&&started&&!over)mapOpen=!mapOpen;
+ if(k==='m'&&started&&!over)setMap(!mapOpen);
  if(k==='e'&&started&&!mapOpen&&!over)interact();
  if(k==='enter'&&!started)begin();
 });
 addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
-// P1: never leave input stuck after focus loss / tab hide / pointer cancel
+// P1: never leave input stuck after focus loss / tab hide / rotation.
+// NOTE: no global pointercancel->clearInput here. Each control owns its
+// pointerId; a global clear made cancelling the right (button) finger
+// kill the left (joystick) hand mid-drag (Codex return #2).
 addEventListener('blur',clearInput);
+addEventListener('orientationchange',clearInput);
+let lastAspect=innerWidth>=innerHeight;
+addEventListener('resize',()=>{const a=innerWidth>=innerHeight;
+ if(a!==lastAspect){lastAspect=a;clearInput();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){clearInput();saveGame();}});
-addEventListener('pointercancel',clearInput);
-function begin(){
+// Single place that toggles the atlas so DOM layers (HUD / dash / touch)
+// never occlude the map on small screens.
+function setMap(v){mapOpen=!!v;document.body.classList.toggle('map-open',mapOpen);}
+function begin(mode){
  if(started)return;started=true;startT=performance.now();
- if(!shot&&!testMode&&loadGame())setTimeout(()=>toast('💾 Save restored — welcome back, Zahra.',3),600);
+ if(mode==='new'){resetState();toast('✦ A new crossing begins. Follow the golden sparkles.',4);}
+ else if(!shot&&!testMode&&loadGame())setTimeout(()=>toast('💾 Save restored — welcome back, Zahra.',3),600);
+ else toast('✦ Follow the golden sparkles to your first Sun Opal.',4);
  document.getElementById('title').style.display='none';
- toast('✦ Follow the golden sparkles to your first Sun Opal.',4);
 }
-document.getElementById('begin').onclick=begin;
+document.getElementById('begin').onclick=()=>begin();
+// Title screen reflects any existing save; New game is a separate,
+// confirmed entry so progress is never erased by accident.
+(function(){
+ const s=(!shot&&!testMode)?peekSave():null;
+ if(s){
+  document.getElementById('begin').textContent='Continue the crossing';
+  document.getElementById('savestate').textContent=s.cleared
+   ?'💧 Saved journey: the water flows again ('+s.gatesAwake+'/3 gates, '+s.opals+'/12 opals).'
+   :'💾 Saved journey: '+s.gatesAwake+'/3 gates awake, '+s.opals+'/12 Sun Opals.';
+  document.getElementById('newgame').style.display='inline-block';
+ }
+ document.getElementById('newgame').onclick=()=>{
+  if(!confirm('Start a new game? This erases your saved crossing.'))return;
+  eraseSave();begin('new');
+ };
+})();
 document.getElementById('keep').onclick=()=>{document.getElementById('win').style.display='none';over=false;clearInput();saveGame();};
 // P0 multi-touch: each button tracks its own pointerId, independent of joystick finger
 function bindButton(id,down,up){
- const el=document.getElementById(id);
- el.addEventListener('pointerdown',e=>{e.preventDefault();input.btnIds.add(e.pointerId);
+ const el=document.getElementById(id);let epoch=-1;
+ el.addEventListener('pointerdown',e=>{e.preventDefault();epoch=input.epoch;
+  input.btnIds.add(e.pointerId);
   try{el.setPointerCapture(e.pointerId);}catch(err){}down();});
- const end=e=>{input.btnIds.delete(e.pointerId);if(up)up();};
+ // Only this button's own pointer ends it; a stale pointer from before a
+ // blur/rotation clear (epoch moved on) is ignored entirely.
+ const end=e=>{if(epoch!==input.epoch)return;
+  input.btnIds.delete(e.pointerId);if(up)up();};
  el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
 }
-bindButton('bmap',()=>{if(started&&!over)mapOpen=!mapOpen;});
+bindButton('bmap',()=>{if(started&&!over)setMap(!mapOpen);});
 bindButton('bact',()=>{if(started&&!mapOpen&&!over)interact();});
 bindButton('bdash',()=>{input.dash=true;tryDash(input.x||joyVec.x,input.y||joyVec.y);},
  ()=>{input.dash=false;});
 // joystick
 (function(){
- const joy=document.getElementById('joy'),stick=document.getElementById('stick');let id=null;
+ const joy=document.getElementById('joy'),stick=document.getElementById('stick');let id=null,epoch=-1;
+ input.resetJoy=()=>{id=null;epoch=-1;};
  function set(e){const r=joy.getBoundingClientRect();
   let dx=e.clientX-(r.left+r.width/2),dy=e.clientY-(r.top+r.height/2);
   const l=Math.hypot(dx,dy);if(l>38){dx*=38/l;dy*=38/l;}
   stick.style.left=(32+dx)+'px';stick.style.top=(32+dy)+'px';
   joyVec={x:dx/38,y:dy/38};}
- joy.addEventListener('pointerdown',e=>{e.preventDefault();id=e.pointerId;input.joyId=id;
+ joy.addEventListener('pointerdown',e=>{e.preventDefault();id=e.pointerId;epoch=input.epoch;input.joyId=id;
   try{joy.setPointerCapture(id);}catch(err){}set(e);});
- joy.addEventListener('pointermove',e=>{if(e.pointerId===id){e.preventDefault();set(e);}});
+ joy.addEventListener('pointermove',e=>{if(e.pointerId===id&&epoch===input.epoch){e.preventDefault();set(e);}});
  // belt-and-braces for older mobile browsers: stop scroll/zoom stealing the drag
  joy.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
  joy.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
- const end=e=>{if(e.pointerId===id){id=null;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
+ const end=e=>{if(e.pointerId===id&&epoch===input.epoch){id=null;epoch=-1;input.joyId=null;joyVec={x:0,y:0};stick.style.left='32px';stick.style.top='32px';}};
  joy.addEventListener('pointerup',end);joy.addEventListener('pointercancel',end);
 })();
 // ---------- shot presets (screenshot composition) ----------
@@ -1018,7 +1096,7 @@ function applyShot(){
   setTimeout(()=>toast('Old Yusuf: “Four Sun Opals wake one gate.”',9),80);
  }
  if(shot==='4'){ // atlas full frame
-  player.x=1794;player.y=1829;mapOpen=true;cam.x=1794;cam.y=1783;
+  player.x=1794;player.y=1829;setMap(true);cam.x=1794;cam.y=1783;
   opals.forEach((o,i)=>{if(i<5)o.got=true;});gates[0].awake=true;
  }
 }
@@ -1076,7 +1154,7 @@ function runTest(){
   'realSaveUntouched='+(localStorage.getItem(SAVE_KEY)===realSaveBefore));
  try{localStorage.removeItem(TEST_KEY);}catch(e){}
  // P0 long-press M: auto-repeat keydowns toggle the atlas only once
- mapOpen=false;
+ setMap(false);
  for(let i=0;i<5;i++)dispatchEvent(new KeyboardEvent('keydown',{key:'m',repeat:i>0}));
  log.push('mRepeatOnce='+(mapOpen===true));
  dispatchEvent(new KeyboardEvent('keydown',{key:'m'}));
@@ -1084,6 +1162,46 @@ function runTest(){
  // P0 joystick drag cannot be stolen by browser scrolling
  const joyEl=document.getElementById('joy');
  log.push('joyTouchAction='+(getComputedStyle(joyEl).touchAction==='none'));
+ // Codex return #1: title-screen state must not overwrite a real save.
+ // Simulate pre-Begin defaults + a hide/refresh save attempt.
+ started=false;const titleSaveResult=saveGame();started=true;
+ log.push('titleNoOverwrite='+(titleSaveResult===false&&
+  localStorage.getItem(SAVE_KEY)===realSaveBefore));
+ // Codex return #3a: legacy cleared save (gates awake, won=false, numeric
+ // sides) recovers as cleared on an isolated key.
+ localStorage.setItem(TEST_KEY,JSON.stringify({x:1794,y:1930,hp:80,carried:0,
+  opals:Array(12).fill(1),gates:[1,1,1],sides:[2,2,2],won:false}));
+ won=false;loadGame(TEST_KEY);
+ log.push('legacyWonRecovered='+(won===true&&over===false&&
+  sides.every(s=>s.state===2)));
+ eraseSave(TEST_KEY);
+ log.push('eraseSaveWorks='+(localStorage.getItem(TEST_KEY)===null));
+ // Codex return #3b: New game entry exists; cancelling its confirmation
+ // erases nothing and does not start a run.
+ const realConfirm=window.confirm;window.confirm=()=>false;
+ document.getElementById('newgame').click();window.confirm=realConfirm;
+ log.push('newGameConfirmCancel='+(!!document.getElementById('newgame')&&
+  localStorage.getItem(SAVE_KEY)===realSaveBefore));
+ // Codex return #2: two fingers — cancelling the right (Dash) finger must
+ // not stop the left (joystick) hand; after blur the old joystick pointer
+ // must not revive movement.
+ const joyRect=joyEl.getBoundingClientRect();
+ const jx=joyRect.left+joyRect.width/2+30,jy=joyRect.top+joyRect.height/2;
+ const pe=(type,id,x,y)=>new PointerEvent(type,{pointerId:id,clientX:x,clientY:y,bubbles:true});
+ joyEl.dispatchEvent(pe('pointerdown',11,jx,jy));
+ const dashEl=document.getElementById('bdash');
+ dashEl.dispatchEvent(pe('pointerdown',12,0,0));
+ dashEl.dispatchEvent(pe('pointercancel',12,0,0));
+ log.push('twoFingerCancelKeepsJoy='+(input.joyId===11&&joyVec.x>.5&&!input.dash));
+ dispatchEvent(new Event('blur'));
+ joyEl.dispatchEvent(pe('pointermove',11,jx,jy));
+ log.push('stalePointerNoRevive='+(input.joyId===null&&joyVec.x===0&&joyVec.y===0));
+ joyEl.dispatchEvent(pe('pointerup',11,jx,jy));
+ // map open hides occluding DOM layers
+ setMap(true);
+ log.push('mapHidesHud='+(document.body.classList.contains('map-open')&&
+  getComputedStyle(document.getElementById('hud')).display==='none'));
+ setMap(false);
  // mobile layout sanity: dash button + joystick exist with pointer handlers
  log.push('touchUI='+(!!document.getElementById('bdash')&&!!joyEl));
  const el=document.createElement('div');el.id='testlog';el.textContent='TEST '+log.join(' ');
