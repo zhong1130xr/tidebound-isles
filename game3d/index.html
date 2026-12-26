@@ -326,7 +326,9 @@ function buildStatic(){
   b.lathe(lantern.x,ly+3.45,lantern.z,[[.5,0],[.18,.4]],C.rust,12);
   colliders.push({x:lantern.x,z:lantern.z,r:1.7});
   // camel resting by the plum tent — double humps, long curved neck
-  const cx=8.6,cz=2.2,cy=terrainH(cx,cz),cr=-.7,cs=Math.cos(cr),sn=Math.sin(cr);
+  // Face three-quarter toward the camp/camera instead of presenting
+  // the tail in the camp view (Codex: 骆驼仍背对镜头).
+  const cx=8.6,cz=2.2,cy=terrainH(cx,cz),cr=2.75,cs=Math.cos(cr),sn=Math.sin(cr);
   const L=(x,y,z)=>[cx+x*cs-z*sn,cy+y,cz+x*sn+z*cs];
   const ballL=(x,y,z,rx,ry,rz,c)=>{const p=L(x,y,z);b.ball(p[0],p[1],p[2],rx,ry,rz,c,14,10,cr);};
   ballL(0,1.55,0,1.85,1.0,.95,C.camel);
@@ -392,13 +394,16 @@ function buildStatic(){
   basket(-3.6,7.6);basket(4.1,8.2);basket(-6.2,-1.2);
   for(const[x,z,c]of[[-4.8,6.4,C.teal],[5.4,6.6,C.rust],[-4.8,5.5,C.gold],[5.4,5.7,C.plum]])
     b.ball(x,.42,z,1.05,.42,.55,c,13,9,.3);
-  // hanging lanterns along the bunting
-  for(const t of[.16,.5,.84]){
+  // Hanging lanterns along the bunting, deliberately with NO centre
+  // lantern: the old t=.5 lamp sat on the camp sightline and covered
+  // Zahra's whole face from behind (Codex return). Four smaller lamps
+  // sit off-axis and higher.
+  for(const t of[.14,.36,.64,.86]){
     const x=lerp(-4.2,4.2,t),y=4.35-Math.sin(t*Math.PI)*.85;
-    b.tube([x,y,3.8],[x,y-.42,3.8],.025,.025,C.woodDk,5);
-    b.lathe(x,y-.95,3.8,[[.16,0],[.30,.18],[.30,.48],[.16,.62]],C.gold,10);
-    b.ball(x,y-.62,3.8,.20,.24,.20,[1,.82,.45],10,8);
-    b.lathe(x,y-1.12,3.8,[[.20,0],[.05,.18]],C.teal,10);
+    b.tube([x,y,3.8],[x,y-.30,3.8],.025,.025,C.woodDk,5);
+    b.lathe(x,y-.76,3.8,[[.13,0],[.24,.14],[.24,.38],[.13,.50]],C.gold,10);
+    b.ball(x,y-.50,3.8,.16,.19,.16,[1,.82,.45],10,8);
+    b.lathe(x,y-.90,3.8,[[.16,0],[.04,.14]],C.teal,10);
   }
   // bent grass tufts scattered around camp
   for(let i=0;i<46;i++){const a=i*2.399,r=5.5+(i*3.7)%15,x=Math.cos(a)*r,z=Math.sin(a)*r;
@@ -530,8 +535,10 @@ function buildDynamic(t){
     const ha=wave?L(.82,2.55,.30):L(s*.60,.96,swing*s);
     b.tube(sh,el,.24,.20,C.teal,10);                                            // wide sleeve
     b.tube(el,ha,.15,.115,C.tealDk,9);
-    const cuff=L(s*.62,wave?2.28:1.08,wave?.26:swing*s*.92);
-    b.ball(cuff[0],cuff[1],cuff[2],.145,.10,.145,C.gold,11,8);
+    // Cuff sits ON the forearm axis near the wrist, slightly outboard;
+    // the old fixed offset floated inboard of the raised arm (Codex).
+    const cuff=wave?L(.805,2.40,.275):L(s*.635,1.03,swing*s*.985);
+    b.ball(cuff[0],cuff[1],cuff[2],.155,.105,.155,C.gold,11,8,-f);
     const hp=wave?L(.82,2.68,.32):L(s*.60,.88,swing*s);
     b.tube(ha,hp,.13,.14,C.skin,9);                                             // wrist, bridges sleeve to palm
     b.ball(ha[0],ha[1],ha[2],.14,.14,.14,C.skin,11,8);
@@ -624,9 +631,17 @@ const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
 addEventListener('pointerup',endDrag);addEventListener('pointercancel',endDrag);
 canvas.addEventListener('lostpointercapture',endDrag);
 const joyEl=document.getElementById('joy'),stickEl=document.getElementById('stick');
-function stickHome(){const r=joyEl.getBoundingClientRect(),s=stickEl.getBoundingClientRect();
-  return[(r.width-s.width)/2,(r.height-s.height)/2];}
-function resetStick(){const[h,v]=stickHome();stickEl.style.left=h+'px';stickEl.style.top=v+'px';}
+// Centre from the CONTENT box (offsetWidth), not getBoundingClientRect:
+// the rect includes the 2px border, which biased the home position.
+// layoutStick re-derives left/top from the live joyVec, so a resize /
+// rotation that changes the CSS size (118px <-> 96px) re-centres the
+// knob instead of leaving stale pixel offsets 5-9px off (Codex).
+function stickHome(){return[(joyEl.clientWidth-stickEl.offsetWidth)/2,
+  (joyEl.clientHeight-stickEl.offsetHeight)/2];}
+function layoutStick(){const[h,v]=stickHome();
+  const rad=joyEl.clientWidth/2-stickEl.offsetWidth/2-2;
+  stickEl.style.left=(h+joyVec.x*rad)+'px';stickEl.style.top=(v+joyVec.y*rad)+'px';}
+function resetStick(){layoutStick();}
 let joyId=null;
 joyEl.addEventListener('pointerdown',e=>{
   if(joyId!==null)return;               // second finger cannot steal the stick
@@ -640,8 +655,7 @@ joyEl.addEventListener('lostpointercapture',joyEnd);
 function joyMove(e){const r=joyEl.getBoundingClientRect();
   let dx=(e.clientX-(r.left+r.width/2))/(r.width/2),dy=(e.clientY-(r.top+r.height/2))/(r.height/2);
   const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l;}
-  joyVec.x=dx;joyVec.y=dy;const[h,v]=stickHome(),rad=r.width/2-stickEl.offsetWidth/2-2;
-  stickEl.style.left=(h+dx*rad)+'px';stickEl.style.top=(v+dy*rad)+'px';}
+  joyVec.x=dx;joyVec.y=dy;layoutStick();}
 document.getElementById('act').addEventListener('pointerdown',e=>{e.preventDefault();tryInteract();});
 if(matchMedia('(pointer:coarse)').matches)document.body.classList.add('touch');
 addEventListener('touchstart',()=>document.body.classList.add('touch'),{once:true,passive:true});
@@ -711,8 +725,10 @@ function step(dt){
 }
 // ---------- render ----------
 function resize(){const dpr=Math.min(devicePixelRatio||1,2);
-  canvas.width=innerWidth*dpr;canvas.height=innerHeight*dpr;gl.viewport(0,0,canvas.width,canvas.height);}
-addEventListener('resize',resize);resize();
+  canvas.width=innerWidth*dpr;canvas.height=innerHeight*dpr;gl.viewport(0,0,canvas.width,canvas.height);
+  layoutStick();layoutOverlays();}
+addEventListener('resize',resize);
+addEventListener('orientationchange',()=>setTimeout(resize,60));resize();
 let last=performance.now(),frames=0;
 // Exact segment-vs-circle camera collision. The old sampled boom stopped
 // at a 0.22 minimum fraction, which still left the camera inside a tent
@@ -738,7 +754,14 @@ function boomClearFraction(eye,cam){
       // force the overhead fallback (the P0 scene-vanish path). A boom
       // that exits almost immediately is heading away from the wall —
       // ignore this collider; one that crosses the interior is blocked.
-      if(t1<.12||eye[1]>=terrainH(c.x,c.z)+colliderH(c))continue;
+      // A lifted boom that is above the collider at its closest
+      // approach clears it even though the eye starts inside the
+      // expanded radius — without this, lift candidates were always
+      // rejected and the camera swung ~100 degrees instead of rising
+      // on the original side (Codex: 优先原侧缩臂/抬高/滑动).
+      const tClose=clamp(-b/(2*a),0,1);
+      if(t1<.12||eye[1]>=terrainH(c.x,c.z)+colliderH(c)||
+         eye[1]+dy*tClose>=terrainH(c.x,c.z)+colliderH(c))continue;
       clear=0;continue;
     }
     t0=Math.max(t0,0);
@@ -752,43 +775,98 @@ function camInsideCollider(cam){
     if(Math.hypot(cam[0]-c.x,cam[2]-c.z)<c.r+0.06&&cam[1]<terrainH(c.x,c.z)+colliderH(c))return true;
   return false;
 }
-function computeCamera(py){
+// Stateful camera boom (Codex P1: 镜头跳变). The old stateless search
+// re-picked the best boom from scratch every frame, so hugging a tent
+// or the lantern, a 1px drag could make the opposite side score best
+// and flip the view ~176 degrees, then flip back. Now the boom keeps
+// last frame's safe side: candidates are scored with a continuity
+// cost, a side switch is forbidden while any same-side boom is usable
+// (shrink / lift / slide on the original side first), and the actual
+// offset / lift / arm length move toward the target under per-frame
+// rate limits, so even a legitimate side change swings continuously.
+const camState={ready:false,off:0,lift:0,frac:1,targetOff:0,targetLift:0,
+  targetFrac:1,px:0,pz:0,dist:0,azimuth:0,stepDeg:0,side:0};
+function resetCameraState(){camState.ready=false;camState.stepDeg=0;}
+const wrapAngle=a=>Math.atan2(Math.sin(a),Math.cos(a));
+function computeCamera(py,dt){
   const dist=player.camDist||7.6;
   const eye=[player.x,py+2.2,player.z];
-  let best=null;
-  const tryBoom=(offs,lifts)=>{for(const off of offs){
-    for(const lift of lifts){
-      const yaw=player.yaw+off,pitch=clamp(player.pitch+lift,.08,1.25);
-      const cp=Math.cos(pitch),sp=Math.sin(pitch);
-      const cam=[player.x+Math.sin(yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(yaw)*cp*dist];
-      cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
-      const clear=boomClearFraction(eye,cam);
-      // a fully clear boom always beats a blocked one; among clear booms
-      // prefer the smallest swing/lift, among blocked the longest clear run
-      const score=(clear>=1?10:clear)-Math.abs(off)*.06-lift*.05;
-      if(!best||score>best.score)best={cam,clear,score};
-    }
-  }};
-  tryBoom([0,.38,-.38],[0,.35]);
-  if(best.clear<1) // hugging a wall: search the full swing before clamping
-    tryBoom([.75,-.75,1.15,-1.15,1.6,-1.6,2.2,-2.2,Math.PI],[0,.35,.7,1.05]);
-  if(best.clear>=1)return best.cam;
-  // Clamp just before the obstacle — but NEVER with a minimum fraction:
-  // hugging a tent, even 12% of the boom lands inside it (Codex return).
-  const s=Math.max(0,best.clear-.03);
-  const cam=[eye[0]+(best.cam[0]-eye[0])*s,eye[1]+(best.cam[1]-eye[1])*s,eye[2]+(best.cam[2]-eye[2])*s];
-  if(s<.08||camInsideCollider(cam))
-    // Overhead fallback, offset horizontally so the view direction is
-    // never parallel to world up (the P0 scene-vanish), and high
-    // enough to clear every collider it may sit over.
-    return[player.x+Math.sin(player.yaw)*1.1,py+8.5,player.z+Math.cos(player.yaw)*1.1];
+  const frameScale=clamp((dt===undefined?1/60:dt)*60,.5,2);
+  // Teleports / preset jumps snap; ordinary movement stays continuous.
+  if(camState.ready&&(Math.hypot(player.x-camState.px,player.z-camState.pz)>3||
+     Math.abs(dist-camState.dist)>.1))camState.ready=false;
+  const prevOff=camState.ready?camState.off:0;
+  const offs=[prevOff,0,.18,-.18,.38,-.38,.58,-.58,.8,-.8,1.05,-1.05,
+    1.35,-1.35,1.7,-1.7,2.1,-2.1,2.55,-2.55,Math.PI];
+  const lifts=[0,.18,.35,.55,.8,1.05];
+  const cands=[];
+  for(const off of offs)for(const lift of lifts){
+    const yaw=player.yaw+off,pitch=clamp(player.pitch+lift,.08,1.25);
+    const cp=Math.cos(pitch),sp=Math.sin(pitch);
+    const cam=[player.x+Math.sin(yaw)*cp*dist,py+2.2+sp*dist,player.z+Math.cos(yaw)*cp*dist];
+    cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
+    const clear=boomClearFraction(eye,cam);
+    const frac=clear>=1?1:Math.max(0,clear-.03);
+    // Continuity-first cost: staying on last frame's side, shrinking
+    // or lifting there, beats swinging to the opposite side.
+    let cost=Math.abs(wrapAngle(off-prevOff))*.75+Math.abs(off)*.3+
+      lift*.85+(1-frac)*1.35;
+    if(prevOff*off<-.02)cost+=3;               // side-flip penalty
+    cands.push({off,lift,frac,clear,cost,usable:frac>=.16});
+  }
+  let pool=cands.filter(c=>c.usable);
+  // Hysteresis: while a same-side (or neutral) boom is usable, opposite
+  // -side candidates are not considered at all.
+  if(Math.abs(prevOff)>.25){
+    const same=pool.filter(c=>c.off*prevOff>=-.02);
+    if(same.length)pool=same;
+  }
+  pool.sort((a,b)=>a.cost-b.cost);
+  const target=pool[0]||{off:prevOff,lift:1.05,frac:.16};
+  camState.targetOff=target.off;camState.targetLift=target.lift;
+  camState.targetFrac=target.frac;
+  if(!camState.ready){
+    camState.off=target.off;camState.lift=target.lift;camState.frac=target.frac;
+    camState.ready=true;
+  }else{
+    // Rate limits: ~2.9deg/frame of swing, gentle lift, fast shrink
+    // for safety but slow re-extension.
+    const move=(cur,goal,maxStep)=>cur+clamp(goal-cur,-maxStep,maxStep);
+    camState.off+=clamp(wrapAngle(target.off-camState.off),
+      -.05*frameScale,.05*frameScale);
+    camState.lift=move(camState.lift,target.lift,.035*frameScale);
+    camState.frac=move(camState.frac,target.frac,
+      (target.frac<camState.frac?.25:.06)*frameScale);
+  }
+  camState.side=Math.sign(camState.off);
+  const yaw=player.yaw+camState.off;
+  const pitch=clamp(player.pitch+camState.lift,.08,1.25);
+  const cp=Math.cos(pitch),sp=Math.sin(pitch),arm=dist*camState.frac;
+  let cam=[player.x+Math.sin(yaw)*cp*arm,py+2.2+sp*arm,player.z+Math.cos(yaw)*cp*arm];
+  cam[1]=Math.max(cam[1],terrainH(cam[0],cam[2])+1.4);
+  // Safety clamp for the interpolated boom: never end inside a
+  // collider, and never with a minimum fraction (hugging a tent, even
+  // 12% of the boom lands inside it).
+  const clearNow=boomClearFraction(eye,cam);
+  if(clearNow<1){
+    const s=Math.max(0,clearNow-.03);
+    if(s>=.18)cam=[eye[0]+(cam[0]-eye[0])*s,eye[1]+(cam[1]-eye[1])*s,
+      eye[2]+(cam[2]-eye[2])*s];
+    else // overhead along the CURRENT side, offset so view != up (P0)
+      cam=[player.x+Math.sin(yaw)*1.1,py+8.5,player.z+Math.cos(yaw)*1.1];
+  }
+  const azimuth=Math.atan2(cam[0]-player.x,cam[2]-player.z);
+  camState.stepDeg=camState.px===player.x&&camState.pz===player.z
+    ?Math.abs(wrapAngle(azimuth-camState.azimuth))*180/Math.PI:0;
+  camState.azimuth=azimuth;camState.px=player.x;camState.pz=player.z;
+  camState.dist=dist;
   return cam;
 }
 function frame(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;frames++;
   step(dt);
   const t=now/1000,py=terrainH(player.x,player.z);
-  const cam=computeCamera(py);
+  const cam=computeCamera(py,dt);
   window.__cam=cam;
   const view=lookAt(cam,[player.x,py+2.0,player.z],[0,1,0]);
   const proj=perspective(1.05,canvas.width/canvas.height,.1,240);
@@ -824,6 +902,7 @@ function applyShotPreset(name){
   const p=SHOT_PRESETS[name];if(!p)return false;
   player.x=p.x;player.z=p.z;player.yaw=p.yaw;player.face=p.face;
   player.pitch=p.pitch;player.camDist=p.camDist;player.speed=0;
+  resetCameraState();
   lit=p.lit;climbed=p.climbed||p.lit;interacted=lit;
   refreshObjective();step(0);layoutOverlays();
   return true;
@@ -959,6 +1038,53 @@ if(PARAMS.has('test')){
   }
   out.headFront=+headFront.toFixed(3);out.eyeFront=+eyeFront.toFixed(3);
   out.faceTurnsWithHead=headFront>.34&&headFront<.375&&eyeFront>headFront-.02;
+  // P1 camera continuity: hugging the lantern / a tent, micro-drag
+  // 1px per frame (yaw step .0052) forth and back for 240 frames.
+  // The boom must stay on its safe side and never jump: max azimuth
+  // step per frame stays in single-digit degrees, no side flips.
+  const microDrag=(px2,pz2,yaw2)=>{
+    player.x=px2;player.z=pz2;player.yaw=yaw2;player.pitch=.12;player.camDist=7.6;
+    resetCameraState();computeCamera(terrainH(px2,pz2));
+    let maxStep=0,flips=0,lastSide=Math.sign(camState.off),trace=[];
+    for(let i=0;i<240;i++){
+      player.yaw+=(i<120?1:-1)*.0052;
+      const cm=computeCamera(terrainH(px2,pz2));
+      maxStep=Math.max(maxStep,camState.stepDeg);
+      const side=Math.sign(camState.off);
+      if(side&&lastSide&&side!==lastSide)flips++;
+      if(side)lastSide=side;
+      if(camInsideCollider(cm))flips+=100;
+      if(i%20===0)trace.push([i,+camState.off.toFixed(3),
+        +camState.targetOff.toFixed(3),+camState.frac.toFixed(2),
+        +camState.stepDeg.toFixed(2)]);
+    }
+    return{maxStep:+maxStep.toFixed(2),flips,trace};
+  };
+  const mdLantern=microDrag(lantern.x,lantern.z+1.7,Math.PI);
+  const mdTent=microDrag(-7,-2.05,Math.PI);
+  out.camMicroDragLantern=mdLantern;out.camMicroDragTent=mdTent;
+  out.camNoFlip=mdLantern.flips===0&&mdTent.flips===0&&
+    mdLantern.maxStep<6&&mdTent.maxStep<6;
+  player.camDist=undefined;resetCameraState();
+  // joystick re-centres after a resize/rotation CSS size change
+  document.body.classList.add('touch');
+  joyVec.x=.5;joyVec.y=-.25;layoutStick();
+  const knobErr=()=>{const jr3=joyEl.getBoundingClientRect(),
+      sr=stickEl.getBoundingClientRect();
+    const rad=joyEl.clientWidth/2-stickEl.offsetWidth/2-2;
+    return Math.max(Math.abs((sr.left+sr.width/2)-(jr3.left+jr3.width/2)-joyVec.x*rad),
+      Math.abs((sr.top+sr.height/2)-(jr3.top+jr3.height/2)-joyVec.y*rad));};
+  const errBefore=knobErr();
+  joyEl.style.width='96px';joyEl.style.height='96px';
+  stickEl.style.width='42px';stickEl.style.height='42px';
+  dispatchEvent(new Event('resize'));
+  const errAfter=knobErr();
+  joyEl.style.width='';joyEl.style.height='';
+  stickEl.style.width='';stickEl.style.height='';
+  joyVec.x=joyVec.y=0;dispatchEvent(new Event('resize'));
+  out.joyKnobErrBefore=+errBefore.toFixed(2);
+  out.joyKnobErrAfterResize=+errAfter.toFixed(2);
+  out.joyRecentresOnResize=errBefore<1.5&&errAfter<1.5;
   out.staticVerts=staticData.length/9;
   // P0: the whole test must not have touched the real save, byte for byte
   const saveAfter=localStorage.getItem(SAVE_KEY);
@@ -972,6 +1098,6 @@ if(PARAMS.has('test')){
   document.body.appendChild(pre);
 }
 if(shotMode)applyShotPreset(shotMode);
-window.__game={player,terrainH,tryInteract,computeCamera,serializeSave,SAVE_KEY,ISOLATED,
+window.__game={player,terrainH,tryInteract,computeCamera,resetCameraState,camState,serializeSave,SAVE_KEY,ISOLATED,
   get lit(){return lit;},get climbed(){return climbed;},get joyId(){return joyId;},joyVec};
 </script></body></html>
