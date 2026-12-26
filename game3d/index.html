@@ -584,6 +584,10 @@ function buildDynamic(t){
 function makeBuf(data,dynamic){const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
   gl.bufferData(gl.ARRAY_BUFFER,data,dynamic?gl.DYNAMIC_DRAW:gl.STATIC_DRAW);return buf;}
 const staticData=buildStatic(), staticBuf=makeBuf(staticData,false);
+// Collider tops are static: precompute once instead of re-running
+// terrainH (trig + exp) for every collider on every boom candidate
+// every frame (Codex P2: frame time).
+for(const c of colliders)c.top=terrainH(c.x,c.z)+colliderH(c);
 const dynBuf=makeBuf(new Float32Array(9),true);
 const loc={pos:gl.getAttribLocation(prog,'aPos'),nor:gl.getAttribLocation(prog,'aNor'),col:gl.getAttribLocation(prog,'aCol')};
 const uni={mvp:gl.getUniformLocation(prog,'uMVP'),cam:gl.getUniformLocation(prog,'uCam'),glow:gl.getUniformLocation(prog,'uGlow')};
@@ -614,17 +618,19 @@ function mul(a,b){const o=new Array(16).fill(0);
 const keys={}, joyVec={x:0,y:0};
 addEventListener('keydown',e=>{keys[e.code]=true;
   if(e.code==='KeyE')tryInteract(); if(['ArrowUp','ArrowDown','Space'].includes(e.code))e.preventDefault();});
-addEventListener('keyup',e=>keys[e.code]=false);
-addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;joyId=null;drag=null;resetStick();});
-let drag=null;
+addEventListener('keyup',e=>{keys[e.code]=false;clearMoveBasisIfIdle();});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;joyId=null;drag=null;resetStick();clearMoveBasisIfIdle();});
+let drag=null,lastBigDragAt=-1e9;
 canvas.addEventListener('pointerdown',e=>{
   if(drag)return; // second finger on the canvas cannot steal camera control
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY};
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:0};
   try{canvas.setPointerCapture(e.pointerId);}catch(err){}});
 // Move/up live on window, not the canvas: if setPointerCapture fails
 // or is not yet effective, a release outside the element still ends
 // the drag instead of leaving it stuck (Codex: 捕获失败兜底).
 addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
+  drag.moved+=Math.abs((e.clientX-drag.x)*.0052);
+  if(drag.moved>.5)lastBigDragAt=performance.now();
   player.yaw-=(e.clientX-drag.x)*.0052; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
   drag.x=e.clientX;drag.y=e.clientY;});
 const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
@@ -649,7 +655,7 @@ joyEl.addEventListener('pointerdown',e=>{
   joyMove(e);e.preventDefault();});
 // window-level move/up: capture-failure fallback, same as the canvas
 addEventListener('pointermove',e=>{if(e.pointerId===joyId)joyMove(e);});
-const joyEnd=e=>{if(e.pointerId===joyId){joyId=null;joyVec.x=joyVec.y=0;resetStick();}};
+const joyEnd=e=>{if(e.pointerId===joyId){joyId=null;joyVec.x=joyVec.y=0;resetStick();clearMoveBasisIfIdle();}};
 addEventListener('pointerup',joyEnd);addEventListener('pointercancel',joyEnd);
 joyEl.addEventListener('lostpointercapture',joyEnd);
 function joyMove(e){const r=joyEl.getBoundingClientRect();
@@ -701,6 +707,15 @@ refreshObjective();
 // obstacle swing (camState.off, delivered azimuth) does not — holding
 // W walks a straight line while the camera walks home around it.
 let moveBasisOff=null;
+// Release clears the basis immediately, not on the next idle step:
+// release + re-press between two frames used to keep the previous
+// press's offset, so after turning the camera to the opposite side
+// the new press chased that expired basis and folded back (Codex P1).
+function clearMoveBasisIfIdle(){
+  const held=['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown',
+    'ArrowLeft','ArrowRight'].some(k=>keys[k]);
+  if(!held&&Math.hypot(joyVec.x,joyVec.y)<=.08)moveBasisOff=null;
+}
 function step(dt){
   let ix=0,iz=0;
   if(keys.KeyW||keys.ArrowUp)iz+=1; if(keys.KeyS||keys.ArrowDown)iz-=1;
@@ -717,8 +732,37 @@ function step(dt){
     // automatic recentring steer the character in a curve / U-turn
     // while W was held. Capture the azimuth-vs-yaw offset once per
     // press, then ride player.yaw (user drags still steer).
-    if(moveBasisOff===null&&camState.ready)
+    // Fresh-press exception (Codex P1): the user just dragged the
+    // camera to the opposite side and pressed forward before the
+    // rate-limited boom finished its half-circle swing. The
+    // delivered azimuth is then an EXPIRED direction — capturing it
+    // walks the character back the old way while the view swings
+    // around (fold-back). When the neutral boom at the new yaw is
+    // clear, the camera is heading to player.yaw, so the new basis
+    // is that current target azimuth (offset 0), not the lagging
+    // delivered one. When the neutral boom is blocked the boom is
+    // genuinely parked by an obstacle, and the delivered azimuth
+    // stays the basis (wall-hug case above).
+    if(moveBasisOff===null&&camState.ready){
       moveBasisOff=wrapAngle(camState.azimuth-player.yaw);
+      // Only a real user turn counts: yaw jumped since the last
+      // delivered frame, or a big drag just ended. A boom merely
+      // parked off-axis (wall hug / recentring) keeps the delivered
+      // basis, as the hold-W straight-line case requires.
+      const userTurned=Math.abs(wrapAngle(player.yaw-camState.prevYaw))>.5
+        ||performance.now()-lastBigDragAt<1500;
+      if(Math.abs(moveBasisOff)>.5&&userTurned){
+        const dist=player.camDist||7.6,py=terrainH(player.x,player.z);
+        const cp=Math.cos(player.pitch),sp=Math.sin(player.pitch);
+        const neutralCam=[player.x+Math.sin(player.yaw)*cp*dist,
+          py+2.2+sp*dist,player.z+Math.cos(player.yaw)*cp*dist];
+        neutralCam[1]=Math.max(neutralCam[1],
+          terrainH(neutralCam[0],neutralCam[2])+1.4);
+        if(boomClearFraction([player.x,py+1.4,player.z],neutralCam)>=.8){
+          moveBasisOff=0;lastBigDragAt=-1e9;
+        }
+      }
+    }
     const viewYaw=player.yaw+(moveBasisOff||0);
     const sy=Math.sin(viewYaw),cy=Math.cos(viewYaw);
     // camera looks toward -sin(az),-cos(az) horizontally; forward = that direction
@@ -783,19 +827,19 @@ function boomClearFraction(eye,cam){
       // through, ending beyond the tent with its roof filling the
       // screen and the character hidden behind it (Codex P1).
       const headingAway=(dx*fx+dz*fz)>0;
-      if((headingAway&&t1<.12)||eye[1]>=terrainH(c.x,c.z)+colliderH(c)||
-         eye[1]+dy*tClose>=terrainH(c.x,c.z)+colliderH(c))continue;
+      if((headingAway&&t1<.12)||eye[1]>=c.top||
+         eye[1]+dy*tClose>=c.top)continue;
       clear=0;continue;
     }
     t0=Math.max(t0,0);
     const yAt=eye[1]+dy*t0;
-    if(yAt<terrainH(c.x,c.z)+colliderH(c))clear=Math.min(clear,t0);
+    if(yAt<c.top)clear=Math.min(clear,t0);
   }
   return clear;
 }
 function camInsideCollider(cam){
   for(const c of colliders)
-    if(Math.hypot(cam[0]-c.x,cam[2]-c.z)<c.r+0.06&&cam[1]<terrainH(c.x,c.z)+colliderH(c))return true;
+    if(Math.hypot(cam[0]-c.x,cam[2]-c.z)<c.r+0.06&&cam[1]<c.top)return true;
   return false;
 }
 // Stateful camera boom (Codex P1: 镜头跳变). The old stateless search
@@ -849,8 +893,11 @@ function computeCamera(py,dt){
     // change (both already reset state at their call sites) snaps.
     const teleport=dpos>2.5||Math.abs(dist-camState.dist)>.1;
     if(!teleport&&(Math.abs(dyaw)>.04||Math.abs(dpitch)>.04||dpos>.15)){
-      const n=Math.min(128,Math.ceil(Math.max(
-        Math.abs(dyaw)/.04,Math.abs(dpitch)/.04,dpos/.15)));
+      // Substep size .08 rad stays under the 5.44-degree (.095 rad)
+      // display limiter, so continuity is unchanged while a half-
+      // circle flick costs ~40 candidate searches, not ~80 (P2).
+      const n=Math.min(64,Math.ceil(Math.max(
+        Math.abs(dyaw)/.08,Math.abs(dpitch)/.08,dpos/.3)));
       const fx=player.x,fz=player.z,fyaw=player.yaw,fpitch=player.pitch;
       const sx=camState.px,sz=camState.pz,syaw=camState.prevYaw,
         spitch=camState.prevPitch;
@@ -899,6 +946,16 @@ function computeCamera(py,dt){
     // the obstacle keeps the character readable (narrow gap).
     let cost=Math.abs(wrapAngle(off-prevOff))*.45+Math.abs(off)*.55+
       lift*1.9+(1-frac)*1.35;
+    // Torso occlusion (Codex P2: 帐篷顶挡躯干): a boom that clears
+    // the head/body-centre line can still put a tent roof across the
+    // torso. Penalise candidates whose torso-height sightline is
+    // blocked so the boom slides/lifts until the body reads whole.
+    // Only checked when the main boom is clear, to bound frame cost.
+    if(clear>=.97){
+      const torsoClear=boomClearFraction(
+        [player.x,py+.95,player.z],cam);
+      if(torsoClear<.97)cost+=1.2+2.5*(.97-torsoClear);
+    }
     if(prevOff*off<-.02)cost+=3;               // side-flip penalty
     cands.push({off,lift,frac,clear,cost,
       usable:frac*dist>=MIN_CAM_R});
@@ -1068,6 +1125,10 @@ function computeCamera(py,dt){
     ?Math.abs(s.el-(camFrameBudget?camFrameBudget.el
       :camState.elevation))*180/Math.PI:0;
   camState.azimuth=s.az;camState.elevation=s.el;camState.radius=s.r;
+  // Big-drag mark expires once the delivered camera has caught up
+  // with a stable yaw; it must not leak into later presses.
+  if(!drag&&Math.abs(wrapAngle(player.yaw-camState.prevYaw))<.01&&
+     Math.abs(wrapAngle(s.az-player.yaw))<.1)lastBigDragAt=-1e9;
   camState.px=player.x;camState.pz=player.z;
   camState.prevYaw=player.yaw;camState.prevPitch=player.pitch;
   camState.dist=dist;
@@ -1418,6 +1479,52 @@ if(PARAMS.has('test')){
     ddz*-Math.cos(1.68+.5))/dl).toFixed(3);
   out.camHoldWStraight=out.holdWStraightDot>.99&&maxLateral<.5&&
     out.holdWCamOffDeg<5&&out.holdWDragSteerDot>.99;
+  // P1 opposite-turn re-press: settle facing north in the open, drag
+  // the camera a half circle (604px), release the drag and press W
+  // immediately, before the rate-limited boom swings around. The
+  // fresh press must take the new target azimuth as its basis and
+  // walk the new screen forward, not fold back along the expired
+  // delivered azimuth. Also release + re-press between frames.
+  player.x=24;player.z=18;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+  resetCameraState();
+  for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+  step(1/60); // idle release frame
+  cpe('pointerdown',81,400,300);
+  wpe('pointermove',81,400-604,300); // yaw += ~pi
+  wpe('pointerup',81,400-604,300);
+  const oppFx=-Math.sin(player.yaw),oppFz=-Math.cos(player.yaw);
+  const ox0=player.x,oz0=player.z;
+  keys.KeyW=true; // no computeCamera between drag release and press
+  for(let i=0;i<90;i++){step(1/60);computeCamera(terrainH(player.x,player.z),1/60);}
+  const odx=player.x-ox0,odz=player.z-oz0,ol=Math.hypot(odx,odz);
+  out.oppTurnForwardDot=+((odx*oppFx+odz*oppFz)/ol).toFixed(3);
+  // release and re-press with NO step in between, after another
+  // half-circle drag: the stale basis must already be cleared.
+  keys.KeyW=false;dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW'}));
+  cpe('pointerdown',82,400,300);
+  wpe('pointermove',82,400-604,300);wpe('pointerup',82,400-604,300);
+  const reFx=-Math.sin(player.yaw),reFz=-Math.cos(player.yaw);
+  const rx0=player.x,rz0=player.z;
+  keys.KeyW=true;
+  for(let i=0;i<90;i++){step(1/60);computeCamera(terrainH(player.x,player.z),1/60);}
+  keys.KeyW=false;step(1/60);
+  const rdx=player.x-rx0,rdz=player.z-rz0,rl=Math.hypot(rdx,rdz);
+  out.rePressForwardDot=+((rdx*reFx+rdz*reFz)/rl).toFixed(3);
+  out.camOppTurnNoFold=out.oppTurnForwardDot>.9&&
+    out.rePressForwardDot>.9;
+  // P2 frame cost: average computeCamera in the narrow gap (the
+  // candidate-search-heavy spot) and torso sightline there.
+  applyShotPreset('narrow');
+  let narrowCam=null;
+  for(let i=0;i<60;i++)narrowCam=computeCamera(terrainH(player.x,player.z),1/60);
+  const t0=performance.now();
+  for(let i=0;i<300;i++)computeCamera(terrainH(player.x,player.z),1/60);
+  out.camFrameMs=+((performance.now()-t0)/300).toFixed(3);
+  out.narrowTorsoClear=+boomClearFraction(
+    [player.x,terrainH(player.x,player.z)+.95,player.z],narrowCam).toFixed(3);
+  out.camFrameFast=out.camFrameMs<4;
+  out.narrowTorsoVisible=out.narrowTorsoClear>=.9;
+  player.camDist=undefined;resetCameraState();
   // P1 single fast flick: 231px in ONE pointermove (dyaw 1.20 rad)
   // hugging a tent must not be misjudged as a teleport snapping the
   // view 69-168 degrees; same for a 200px vertical flick. Displayed
