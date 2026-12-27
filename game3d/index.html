@@ -856,6 +856,45 @@ function step(dt){
         }
       }
     }
+    // Move-then-turn (Codex P1): movement was ALREADY held when a
+    // new camera gesture arrived — second finger flicks a half
+    // circle while W / the joystick stays pushed. The basis was
+    // captured at the original press, so riding player.yaw walked
+    // the first ~17 steps against the visible screen while the
+    // boom swung around. A new gesture is detected separately
+    // from the press: pendingTurn set by the drag handler during
+    // an existing hold starts the chase here, so the walk follows
+    // the delivered azimuth around to the gesture's target. No
+    // gesture, no chase — the boom's own recentring still cannot
+    // steer a held walk (hold-W straight line). Beside an
+    // obstacle the boom cannot reach yaw: a large lag rebases
+    // the heading onto the visible azimuth, as on a fresh press,
+    // instead of chasing a target the boom is parked away from.
+    if(moveBasisOff!==null&&!moveBasisChase&&camState.ready&&
+       pendingTurn&&
+       Math.abs(wrapAngle(player.yaw-pendingTurnYaw))<.5){
+      const lagNow=wrapAngle(camState.azimuth-player.yaw);
+      if(Math.abs(lagNow)>.03){
+        const dist2=player.camDist||7.6,py2=terrainH(player.x,player.z);
+        const cp2=Math.cos(player.pitch),sp2=Math.sin(player.pitch);
+        const neutralCam2=[player.x+Math.sin(player.yaw)*cp2*dist2,
+          py2+2.2+sp2*dist2,player.z+Math.cos(player.yaw)*cp2*dist2];
+        neutralCam2[1]=Math.max(neutralCam2[1],
+          terrainH(neutralCam2[0],neutralCam2[2])+1.4);
+        const clear2=boomClearFraction(
+          [player.x,py2+1.4,player.z],neutralCam2);
+        const torso2=boomClearFraction(
+          [player.x,py2+.95,player.z],neutralCam2);
+        if(clear2>=.8&&torso2>=.9){
+          moveBasisChase=true;lastBigDragAt=-1e9;
+        }else if(Math.abs(lagNow)>.5){
+          player.yaw=camState.azimuth;
+          camState.off=0;camState.targetOff=0;camState.side=0;
+          camState.prevYaw=player.yaw;
+          moveBasisOff=0;lastBigDragAt=-1e9;pendingTurn=false;
+        }
+      }
+    }
     // Chase basis: follow the delivered (visible) azimuth while
     // the boom swings to the user's target heading, so every
     // step moves along the current screen forward; once it
@@ -1947,6 +1986,56 @@ if(PARAMS.has('test')){
     residualRoute(120,6,true)];
   out.camResidualAligned=out.residualOffset.every(r=>
     r.tailDot>.99&&r.endLagDeg<5);
+  // Codex P1 move-then-turn: movement ALREADY held (W / joystick
+  // pushed) when a second finger flicks the camera a half circle.
+  // The press basis was captured before the gesture, so riding
+  // player.yaw walked the first ~17 steps against the visible
+  // screen while the boom swung around. A new gesture arriving
+  // during an existing hold must start the chase separately from
+  // the press: every step follows the current screen forward,
+  // the walk curves with the camera and ends on the flick target.
+  // One-move flick and seven-sample gesture, keyboard + joystick.
+  const moveThenTurnRoute=(steps,useJoy)=>{
+    player.x=24;player.z=18;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+    resetCameraState();
+    for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+    step(1/60);
+    if(useJoy){joyVec.x=0;joyVec.y=-1;}else keys.KeyW=true;
+    for(let i=0;i<30;i++){step(1/60);
+      computeCamera(terrainH(player.x,player.z),1/60);}
+    let mx=400,minScreenDot=2;
+    const recordStep=()=>{
+      const az=camState.azimuth,px=player.x,pz=player.z;
+      step(1/60);
+      const dx=player.x-px,dz=player.z-pz,l=Math.hypot(dx,dz);
+      if(l>1e-4)minScreenDot=Math.min(minScreenDot,
+        (dx*-Math.sin(az)+dz*-Math.cos(az))/l);
+      computeCamera(terrainH(player.x,player.z),1/60);};
+    cpe('pointerdown',89,mx,300);
+    for(const s of steps){mx-=s;wpe('pointermove',89,mx,300);
+      if(steps.length>1)recordStep();}
+    wpe('pointerup',89,mx,300);
+    const tFx=-Math.sin(player.yaw),tFz=-Math.cos(player.yaw);
+    const x0=player.x,z0=player.z;
+    for(let i=0;i<90;i++)recordStep();
+    if(useJoy){joyVec.x=joyVec.y=0;}
+    else{keys.KeyW=false;
+      dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW'}));}
+    step(1/60);
+    const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz)||1;
+    return{steps:steps.length,useJoy:!!useJoy,
+      minScreenDot:+minScreenDot.toFixed(3),
+      dot:+((dx*tFx+dz*tFz)/l).toFixed(3),
+      yaw:+wrapAngle(player.yaw).toFixed(3),
+      endLagDeg:+(Math.abs(wrapAngle(camState.azimuth-player.yaw))*
+        180/Math.PI).toFixed(1)};};
+  out.moveThenTurn=[moveThenTurnRoute([604],false),
+    moveThenTurnRoute([604],true),
+    moveThenTurnRoute([87,86,86,86,86,86,87],false),
+    moveThenTurnRoute([87,86,86,86,86,86,87],true)];
+  out.camMoveThenTurnScreenForward=out.moveThenTurn.every(r=>
+    r.minScreenDot>.9&&r.dot>.9&&r.endLagDeg<5&&
+    Math.abs(Math.abs(r.yaw)-Math.PI)<.1);
   // P2 frame cost: average computeCamera in the narrow gap (the
   // candidate-search-heavy spot) and torso sightline there.
   applyShotPreset('narrow');
