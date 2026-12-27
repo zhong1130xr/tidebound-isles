@@ -620,7 +620,7 @@ addEventListener('keydown',e=>{keys[e.code]=true;
   if(e.code==='KeyE')tryInteract(); if(['ArrowUp','ArrowDown','Space'].includes(e.code))e.preventDefault();});
 addEventListener('keyup',e=>{keys[e.code]=false;clearMoveBasisIfIdle();});
 addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joyVec.x=joyVec.y=0;joyId=null;drag=null;resetStick();clearMoveBasisIfIdle();});
-let drag=null,lastBigDragAt=-1e9;
+let drag=null,lastBigDragAt=-1e9,pendingTurn=false;
 canvas.addEventListener('pointerdown',e=>{
   if(drag)return; // second finger on the canvas cannot steal camera control
   drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:0};
@@ -632,6 +632,16 @@ addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   drag.moved+=Math.abs((e.clientX-drag.x)*.0052);
   if(drag.moved>.5)lastBigDragAt=performance.now();
   player.yaw-=(e.clientX-drag.x)*.0052; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
+  // Pending-turn intent is only for a flick: yaw has jumped more
+  // than .5 rad since the last DELIVERED frame, so the camera has
+  // not yet responded and the target heading is the player's
+  // intent even if they press forward some frames later while it
+  // chases. A drag played out over frames beside a tent moves
+  // yaw ~.1 rad between delivered frames; it must NOT set this,
+  // or that press would take the target heading and walk sideways
+  // against the visibly lagging screen (tentDragHug dot 0.19).
+  if(Math.abs(wrapAngle(player.yaw-camState.prevYaw))>.5)
+    pendingTurn=true;
   drag.x=e.clientX;drag.y=e.clientY;});
 const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
 addEventListener('pointerup',endDrag);addEventListener('pointercancel',endDrag);
@@ -750,6 +760,10 @@ function step(dt){
     //    camera pose is untouched (continuous), and leaving the
     //    obstacle recentres onto this new heading, not the old yaw.
     if(moveBasisOff===null&&camState.ready){
+      // Consume the pending-turn intent on this fresh press: it is
+      // the player's latest heading instruction, superseded by
+      // whatever basis this press captures.
+      const turnIntent=pendingTurn;pendingTurn=false;
       moveBasisOff=wrapAngle(camState.azimuth-player.yaw);
       if(Math.abs(moveBasisOff)>.5){
         const dist=player.camDist||7.6,py=terrainH(player.x,player.z);
@@ -762,19 +776,27 @@ function step(dt){
           [player.x,py+1.4,player.z],neutralCam);
         const neutralTorso=boomClearFraction(
           [player.x,py+.95,player.z],neutralCam);
-        // Only a single-frame flick counts for the clear case: yaw
-        // jumped since the last delivered frame, so the camera has
-        // not had one frame to respond and the target azimuth is
-        // the player's intent (open opposite-turn case). A drag
-        // that played out over frames beside a tent is different:
-        // the delivered camera visibly lags yaw by ~79-155 degrees
-        // at release, and taking yaw as the basis walked sideways /
-        // in reverse against the screen the player actually sees
-        // (Codex P1, dot 0.19 / -0.9) even with a clear torso line.
-        // That press rebases onto the visible azimuth below. A boom
-        // merely parked off-axis in the open likewise keeps the
-        // delivered basis (hold-W straight-line case).
-        const userTurned=Math.abs(wrapAngle(player.yaw-camState.prevYaw))>.5;
+        // The clear case needs a user turn the camera is still
+        // chasing: either yaw jumped since the last delivered
+        // frame, or a flick set pendingTurn and the delivered
+        // azimuth has not caught up yet. The pending flag is what
+        // survives a delayed press — flick a half circle in the
+        // open, wait even ONE frame, and prevYaw already equals
+        // the new yaw while the rate-limited boom has swung only
+        // ~5 degrees, so the old single-frame test failed and the
+        // rebase below cancelled the player's turn, walking the
+        // exact opposite direction (Codex P1; delays 0/1/5/10/
+        // 15/23/35 frames, keyboard and joystick, in the tests).
+        // pendingTurn expires in computeCamera once the delivered
+        // azimuth catches up to a stable yaw, so it cannot leak
+        // into a later press. A drag that played out over frames
+        // beside a tent is different: the torso sightline there
+        // is blocked, so that press still rebases onto the
+        // visible azimuth below. A boom merely parked off-axis
+        // in the open with no user turn (hold-W straight-line
+        // case) likewise keeps the delivered basis.
+        const userTurned=turnIntent||
+          Math.abs(wrapAngle(player.yaw-camState.prevYaw))>.5;
         // Tent-side drag-just-ended (Codex P1): neutral boom can be
         // >=80% clear yet torso-blocked by the roof, so the boom
         // parks ~121-155 degrees behind yaw and does NOT catch up
@@ -883,7 +905,8 @@ function camInsideCollider(cam){
 const camState={ready:false,off:0,lift:0,frac:1,targetOff:0,targetLift:0,
   targetFrac:1,px:0,pz:0,dist:0,azimuth:0,stepDeg:0,side:0,
   elevation:0,elStepDeg:0,radius:0,prevYaw:0,prevPitch:0,clearNeutral:false};
-function resetCameraState(){camState.ready=false;camState.stepDeg=0;}
+function resetCameraState(){camState.ready=false;camState.stepDeg=0;
+  pendingTurn=false;}
 const wrapAngle=a=>Math.atan2(Math.sin(a),Math.cos(a));
 // Final camera must keep a safe distance from the character: in the
 // narrow gap between the right tent and the camel the boom used to
@@ -1219,10 +1242,16 @@ function computeCamera(py,dt){
     ?Math.abs(s.el-(camFrameBudget?camFrameBudget.el
       :camState.elevation))*180/Math.PI:0;
   camState.azimuth=s.az;camState.elevation=s.el;camState.radius=s.r;
-  // Big-drag mark expires once the delivered camera has caught up
-  // with a stable yaw; it must not leak into later presses.
-  if(!drag&&Math.abs(wrapAngle(player.yaw-camState.prevYaw))<.01&&
-     Math.abs(wrapAngle(s.az-player.yaw))<.1)lastBigDragAt=-1e9;
+  // Big-drag mark and pending-turn intent expire once the
+  // delivered camera has caught up with a stable yaw; neither may
+  // leak into later presses. Never expire inside a substep: the
+  // first interpolated substep of a half-circle flick has yaw
+  // still near the old azimuth, so lag looks caught-up there and
+  // the intent would die before a delayed press could use it.
+  if(!camSubstepping&&!drag&&
+     Math.abs(wrapAngle(player.yaw-camState.prevYaw))<.01&&
+     Math.abs(wrapAngle(s.az-player.yaw))<.1){
+    lastBigDragAt=-1e9;pendingTurn=false;}
   camState.px=player.x;camState.pz=player.z;
   camState.prevYaw=player.yaw;camState.prevPitch=player.pitch;
   camState.dist=dist;
@@ -1626,6 +1655,45 @@ if(PARAMS.has('test')){
   out.rePressForwardDot=+((rdx*reFx+rdz*reFz)/rl).toFixed(3);
   out.camOppTurnNoFold=out.oppTurnForwardDot>.9&&
     out.rePressForwardDot>.9;
+  // Codex P1 delayed press after an open half-circle flick: the
+  // same flick, but wait 0/1/5/10/15/23/35 frames before pressing
+  // forward (keyboard and joystick). One idle frame used to be
+  // enough for prevYaw to absorb the new yaw while the boom had
+  // swung only ~5 degrees, so the press rebased onto the old
+  // azimuth, cancelled the turn and walked exactly opposite.
+  // Displacement must align with the flick's target forward and
+  // the heading itself must survive (yaw stays ~pi) at every
+  // delay; by 35 frames the boom has caught up on its own.
+  const oppDelayRoute=(delay,useJoy)=>{
+    player.x=24;player.z=18;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+    resetCameraState();
+    for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+    step(1/60); // idle release frame
+    cpe('pointerdown',83,400,300);
+    wpe('pointermove',83,400-604,300); // yaw += ~pi
+    wpe('pointerup',83,400-604,300);
+    const tFx=-Math.sin(player.yaw),tFz=-Math.cos(player.yaw);
+    for(let i=0;i<delay;i++){step(1/60);
+      computeCamera(terrainH(player.x,player.z),1/60);}
+    const lagDeg=+(Math.abs(wrapAngle(camState.azimuth-player.yaw))*
+      180/Math.PI).toFixed(1);
+    const x0=player.x,z0=player.z;
+    if(useJoy){joyVec.x=0;joyVec.y=-1;}else keys.KeyW=true;
+    for(let i=0;i<90;i++){step(1/60);
+      computeCamera(terrainH(player.x,player.z),1/60);}
+    if(useJoy){joyVec.x=joyVec.y=0;}
+    else{keys.KeyW=false;
+      dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW'}));}
+    step(1/60);
+    const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz)||1;
+    return{delay,useJoy:!!useJoy,lagDeg,
+      dot:+((dx*tFx+dz*tFz)/l).toFixed(3),
+      yaw:+wrapAngle(player.yaw).toFixed(3)};
+  };
+  out.oppDelay=[0,1,5,10,15,23,35].flatMap(d=>
+    [oppDelayRoute(d,false),oppDelayRoute(d,true)]);
+  out.camOppDelayNoCancel=out.oppDelay.every(r=>
+    r.dot>.9&&Math.abs(Math.abs(r.yaw)-Math.PI)<.1);
   // P2 frame cost: average computeCamera in the narrow gap (the
   // candidate-search-heavy spot) and torso sightline there.
   applyShotPreset('narrow');
