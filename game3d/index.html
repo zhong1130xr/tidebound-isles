@@ -626,7 +626,7 @@ canvas.addEventListener('pointerdown',e=>{
   if(drag)return; // second finger on the canvas cannot steal camera control
   drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:0,startYaw:player.yaw,
     frames:0,lastMoveTick:camTick,firstMoveTick:null,
-    movedThisFrame:false};
+    movedThisFrame:false,cum:0,hist:[]};
   try{canvas.setPointerCapture(e.pointerId);}catch(err){}});
 // Move/up live on window, not the canvas: if setPointerCapture fails
 // or is not yet effective, a release outside the element still ends
@@ -642,11 +642,22 @@ addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   // actual movement (computeCamera), never idle holding.
   if(drag.firstMoveTick===null||camTick-drag.lastMoveTick>30){
     drag.startYaw=player.yaw;drag.frames=0;drag.moved=0;
+    drag.cum=0;drag.hist=[];
     drag.firstMoveTick=camTick;}
   drag.lastMoveTick=camTick;drag.movedThisFrame=true;
   drag.moved+=Math.abs((e.clientX-drag.x)*.0052);
   if(drag.moved>.5)lastBigDragAt=performance.now();
-  player.yaw-=(e.clientX-drag.x)*.0052; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
+  const dyaw=-(e.clientX-drag.x)*.0052;
+  player.yaw+=dyaw; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
+  // Timestamped signed angular samples (Codex P1 slow-then-fast):
+  // cum is the gesture's signed net turn, each sample stamped
+  // with the delivered-frame tick and wall time, so a SECONDARY
+  // acceleration can be recognised from recent displacement
+  // alone, independent of how long a slow prefix ran before it.
+  drag.cum+=dyaw;
+  drag.hist.push({tick:camTick,now:performance.now(),
+    cum:drag.cum,yaw:player.yaw});
+  while(drag.hist.length&&camTick-drag.hist[0].tick>45)drag.hist.shift();
   // Pending-turn intent: the player's target heading, kept
   // separate from any single press's movement basis. It is set
   // by the WHOLE gesture's net turn from drag start (604px in
@@ -666,6 +677,24 @@ addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   // expires once the camera catches up, or ~90 frames after
   // the gesture ends with the boom parked by an obstacle
   // (computeCamera), so it cannot leak into a later press.
+  // Secondary acceleration (Codex P1): W held, 1px/step left for
+  // 31 steps, then 573px — the movement span crossed 30 frames
+  // during the slow prefix, so the span test revoked the intent
+  // and the fast segment walked ~15 steps against the screen.
+  // Recent SIGNED displacement over the last 12 delivered frames
+  // identifies the acceleration itself: >0.5 rad in that window
+  // is a flick-class turn whenever it occurs (a tent-side slow
+  // drag at 20px per 4 frames only reaches ~0.31 rad/12 frames,
+  // so it still rebases). On detection the gesture clock/start
+  // heading rebase to the window start, so following samples of
+  // a multi-step fast segment keep the intent alive.
+  let recentStart=null;
+  for(const s of drag.hist)if(camTick-s.tick<=12){recentStart=s;break;}
+  const recentDisp=recentStart?drag.cum-recentStart.cum:0;
+  const secondaryAccel=Math.abs(recentDisp)>.5;
+  if(secondaryAccel&&camTick-drag.firstMoveTick>30){
+    drag.firstMoveTick=recentStart.tick;
+    drag.startYaw=recentStart.yaw;}
   if(camTick-drag.firstMoveTick>30)pendingTurn=false;
   else if(Math.abs(wrapAngle(player.yaw-drag.startYaw))>.1){
     pendingTurn=true;pendingTurnYaw=player.yaw;
@@ -2036,6 +2065,91 @@ if(PARAMS.has('test')){
   out.camMoveThenTurnScreenForward=out.moveThenTurn.every(r=>
     r.minScreenDot>.9&&r.dot>.9&&r.endLagDeg<5&&
     Math.abs(Math.abs(r.yaw)-Math.PI)<.1);
+  // Codex P1 slow-then-fast: W held, drag 1px/step for a slow
+  // prefix (29/30/31/45/90 steps), then accelerate 573px in one
+  // move or several. The old movement-span test revoked the
+  // intent once the prefix crossed 30 frames, so the fast
+  // segment walked ~15 steps against the screen. Recent signed
+  // displacement must re-arm the chase whenever the acceleration
+  // happens. Left/right, keyboard+mouse, joystick+second finger,
+  // 30/60fps and variable frame times; per-step series recorded
+  // for the exact 31-prefix route (Codex asked for step data).
+  const slowAccelRoute=(prefix,finalSteps,dir,useJoy,dtMode,series)=>{
+    player.x=24;player.z=18;player.yaw=0;player.pitch=.12;player.camDist=7.6;
+    resetCameraState();
+    for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+    step(1/60);
+    if(useJoy){joyVec.x=0;joyVec.y=-1;}else keys.KeyW=true;
+    let mx=400,frame=0,minScreenDot=2,revSteps=0;
+    const dtOf=()=>dtMode==='30'?1/30:
+      dtMode==='var'?(frame%2?1/30:1/60):1/60;
+    const record=(phase)=>{
+      const az=camState.azimuth,px=player.x,pz=player.z,dt=dtOf();
+      step(dt);
+      const dx=player.x-px,dz=player.z-pz,l=Math.hypot(dx,dz);
+      let sd=1;
+      if(l>1e-4){sd=(dx*-Math.sin(az)+dz*-Math.cos(az))/l;
+        if(phase!=='prefix'){minScreenDot=Math.min(minScreenDot,sd);
+          if(sd<0)revSteps++;}}
+      computeCamera(terrainH(player.x,player.z),dt);
+      if(series)series.push({i:frame,phase,dt:+dt.toFixed(4),
+        yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(1),
+        azDeg:+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(1),
+        lagDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(1),
+        screenDot:+sd.toFixed(3),
+        x:+player.x.toFixed(2),z:+player.z.toFixed(2)});
+      frame++;};
+    for(let i=0;i<10;i++)record('prefix');
+    const ptype=useJoy?'touch':'mouse';
+    canvas.dispatchEvent(new PointerEvent('pointerdown',
+      {pointerId:95,pointerType:ptype,clientX:mx,clientY:300,bubbles:true}));
+    for(let i=0;i<prefix;i++){mx-=dir*1;
+      dispatchEvent(new PointerEvent('pointermove',
+        {pointerId:95,pointerType:ptype,clientX:mx,clientY:300,bubbles:true}));
+      record('prefix');}
+    for(const s of finalSteps){mx-=dir*s;
+      dispatchEvent(new PointerEvent('pointermove',
+        {pointerId:95,pointerType:ptype,clientX:mx,clientY:300,bubbles:true}));
+      record('final');}
+    dispatchEvent(new PointerEvent('pointerup',
+      {pointerId:95,pointerType:ptype,clientX:mx,clientY:300,bubbles:true}));
+    const tFx=-Math.sin(player.yaw),tFz=-Math.cos(player.yaw);
+    const x0=player.x,z0=player.z;
+    const tailSteps=dtMode==='30'?45:90;
+    let tailX=x0,tailZ=z0;
+    const tailWin=dtMode==='30'?15:30;
+    for(let i=0;i<tailSteps;i++){
+      if(i===tailSteps-tailWin){tailX=player.x;tailZ=player.z;}
+      record('tail');}
+    if(useJoy){joyVec.x=joyVec.y=0;}
+    else{keys.KeyW=false;
+      dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW'}));}
+    step(1/60);
+    const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz)||1;
+    return{prefix,final:finalSteps.length,dir,useJoy:!!useJoy,dtMode,
+      minScreenDot:+minScreenDot.toFixed(3),revSteps,
+      dot:+((dx*tFx+dz*tFz)/l).toFixed(3),
+      tailDot:+(((player.x-tailX)*tFx+(player.z-tailZ)*tFz)/
+        (Math.hypot(player.x-tailX,player.z-tailZ)||1)).toFixed(3),
+      yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(1),
+      endLagDeg:+(Math.abs(wrapAngle(camState.azimuth-player.yaw))*
+        180/Math.PI).toFixed(1)};};
+  const slowSeries=[];
+  out.slowAccel=[
+    slowAccelRoute(29,[573],1,false,'60'),
+    slowAccelRoute(30,[573],1,false,'60'),
+    slowAccelRoute(31,[573],1,false,'60',slowSeries),
+    slowAccelRoute(45,[573],1,false,'60'),
+    slowAccelRoute(90,[573],1,false,'60'),
+    slowAccelRoute(31,[82,82,82,82,82,82,81],1,false,'60'),
+    slowAccelRoute(31,[573],-1,false,'60'),
+    slowAccelRoute(31,[82,82,82,82,82,82,81],-1,true,'60'),
+    slowAccelRoute(31,[573],1,true,'30'),
+    slowAccelRoute(45,[191,191,191],1,false,'var'),
+    slowAccelRoute(90,[143,143,143,144],-1,true,'var')];
+  out.slowAccelSeries=slowSeries;
+  out.camSlowAccelScreenForward=out.slowAccel.every(r=>
+    r.minScreenDot>.9&&r.revSteps===0&&r.tailDot>.99&&r.endLagDeg<5);
   // P2 frame cost: average computeCamera in the narrow gap (the
   // candidate-search-heavy spot) and torso sightline there.
   applyShotPreset('narrow');
