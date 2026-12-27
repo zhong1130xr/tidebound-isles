@@ -1533,39 +1533,166 @@ if(PARAMS.has('test')){
   // Honest min statistics (Codex P2): a minimum over zero valid
   // samples is null with a sample count of 0, never a sentinel
   // like 2 that vacuously passes a >0.9 assertion. Segment stats
-  // split a route by phase: frames with no meaningful displacement
-  // (wedged against a collider, or movement not held) are blocked,
-  // not valid, so a fully blocked segment reports minScreenDot
-  // null and assertions must say so explicitly instead of >0.
+  // split a route by phase into three disjoint frame states:
+  // valid (input held, meaningful displacement), blocked (input
+  // held, wedged/sliding with no meaningful displacement) and
+  // noInput (movement not held at all — stationary by plan, NOT
+  // blocked). A fully blocked segment reports minMoveDot null
+  // and assertions must say so explicitly instead of >0.
   const dotStat=()=>({min:null,n:0,
     add(v){this.n++;this.min=this.min===null?v:Math.min(this.min,v);},
     val(){return this.min===null?null:+this.min.toFixed(3);}});
-  const segStats=()=>({}); // phase -> {frames,valid,blocked,rev,min}
-  const segAdd=(segs,phase,valid,sd)=>{
+  const segStats=()=>({}); // phase -> {frames,valid,blocked,noInput,rev,min}
+  const segAdd=(segs,phase,state,sd)=>{
     const s=segs[phase]||(segs[phase]=
-      {frames:0,valid:0,blocked:0,revSteps:0,min:null});
+      {frames:0,valid:0,blocked:0,noInput:0,revSteps:0,min:null});
     s.frames++;
-    if(valid){s.valid++;if(sd<0)s.revSteps++;
+    if(state==='valid'){s.valid++;if(sd<0)s.revSteps++;
       s.min=s.min===null?sd:Math.min(s.min,sd);}
+    else if(state==='noInput')s.noInput++;
     else s.blocked++;};
   // Segment min is over the dot with the INTENDED movement
   // direction (screen forward for W routes, strafe direction
   // for edge-escape routes), hence minMoveDot, not screenDot.
   const segOut=segs=>Object.fromEntries(Object.entries(segs).map(
     ([k,s])=>[k,{frames:s.frames,valid:s.valid,blocked:s.blocked,
-      revSteps:s.revSteps,
+      noInput:s.noInput,revSteps:s.revSteps,
       minMoveDot:s.min===null?null:+s.min.toFixed(3)}]));
   // Combined min over named segments; null when none had a sample.
   const segMin=(segs,phases)=>{let m=null,n=0;
     for(const p of phases){const s=segs[p];if(!s)continue;
       n+=s.valid;if(s.min!==null)m=m===null?s.min:Math.min(m,s.min);}
     return{min:m===null?null:+m.toFixed(3),n};};
-  // Exported per-frame series must be consecutive frames: index
-  // 0..n-1 with no gaps and, where stamped, tick +1 per frame.
-  const seriesContinuous=s=>Array.isArray(s)&&s.length>0&&
-    s.every((r,i)=>r.i===i&&
-      (i===0||r.tick===undefined||s[i-1].tick===undefined||
-       r.tick===s[i-1].tick+1));
+  // ---- assertion integrity (Codex P2): no vacuous passes ----
+  // Every segment assertion first checks the segment EXISTS with
+  // exactly the planned frame count (>0), integer counts summing
+  // valid+blocked+noInput=frames, and a minMoveDot that is null
+  // iff there was no valid sample. An empty segments object, a
+  // zero-frame "blocked" segment or a missing phase all fail.
+  // Phases the plan never had (stop=0, final=[]) are absent from
+  // the plan; segmentsPlanOk requires the segment keys to be
+  // exactly the planned phases, in order, so a planned phase
+  // cannot be dropped and an unplanned one cannot substitute.
+  const isInt=v=>Number.isInteger(v);
+  const segShapeOk=(s,frames)=>!!s&&typeof s==='object'&&
+    !Array.isArray(s)&&isInt(frames)&&frames>0&&
+    ['frames','valid','blocked','noInput','revSteps']
+      .every(k=>isInt(s[k])&&s[k]>=0)&&
+    s.frames===frames&&s.valid+s.blocked+s.noInput===s.frames&&
+    s.revSteps<=s.valid&&
+    (s.valid===0?(s.minMoveDot===null&&s.revSteps===0):
+      (typeof s.minMoveDot==='number'&&isFinite(s.minMoveDot)&&
+       s.minMoveDot>=-1&&s.minMoveDot<=1&&
+       (s.revSteps===0?s.minMoveDot>=-0.001:s.minMoveDot<=0.001)));
+  // Moving segment: input held throughout (noInput 0), at least
+  // one valid sample, none reverse, min above threshold. Blocked
+  // frames may exist (wedging) but never count as movement.
+  const segOk=(s,min,frames)=>segShapeOk(s,frames)&&s.valid>0&&
+    s.noInput===0&&s.minMoveDot>min&&s.revSteps===0;
+  // Moving segment where every planned frame must be a valid
+  // sample (open routes: final/tail/stop). One invalid final
+  // frame fails even if other segments carry the summary.
+  const segAllValid=(s,min,frames)=>segOk(s,min,frames)&&
+    s.valid===frames&&s.blocked===0;
+  const segBlocked=(s,frames)=>segShapeOk(s,frames)&&
+    s.valid===0&&s.blocked===frames&&s.noInput===0;
+  const segNoInput=(s,frames)=>segShapeOk(s,frames)&&
+    s.valid===0&&s.blocked===0&&s.noInput===frames;
+  const segmentsPlanOk=(segs,plan)=>!!segs&&
+    typeof segs==='object'&&!Array.isArray(segs)&&
+    Array.isArray(plan)&&plan.length>0&&
+    Object.keys(segs).length===plan.length&&
+    plan.every(([phase,frames],idx)=>
+      Object.keys(segs)[idx]===phase&&
+      segShapeOk(segs[phase],frames));
+  // Route identity: the route list must contain exactly the
+  // expected routes (side/dir, input, dtMode, plan parameters),
+  // in order, with no missing direction and no duplicate
+  // substituting for a missing one. An empty list fails.
+  const identityOk=(route,expected)=>!!route&&
+    typeof route==='object'&&Object.entries(expected)
+      .every(([k,v])=>JSON.stringify(route[k])===JSON.stringify(v));
+  const routesIdentityOk=(routes,expected)=>Array.isArray(routes)&&
+    Array.isArray(expected)&&expected.length>0&&
+    routes.length===expected.length&&
+    routes.every((r,i)=>identityOk(r,expected[i]))&&
+    new Set(expected.map(e=>JSON.stringify(e))).size===expected.length;
+  // Headline summary must agree with the segments it summarises:
+  // sample count = sum of valid over the scope, min = min of the
+  // segment mins (null iff no valid sample), revSteps = sum over
+  // the rev scope. Blocked/noInput frames never inflate it.
+  const summarySyncOk=(route,scope,minKey,samplesKey,
+      revScope=scope)=>{
+    if(!route||!route.segments||!scope.length)return false;
+    let n=0,m=null,rev=0;
+    for(const p of scope){const s=route.segments[p];
+      if(!s||!isInt(s.valid))return false;
+      n+=s.valid;
+      if(s.minMoveDot!==null)
+        m=m===null?s.minMoveDot:Math.min(m,s.minMoveDot);}
+    for(const p of revScope){const s=route.segments[p];
+      if(!s||!isInt(s.revSteps))return false;rev+=s.revSteps;}
+    return route[samplesKey]===n&&route.revSteps===rev&&
+      (n===0?route[minKey]===null:
+        (typeof route[minKey]==='number'&&m!==null&&
+         Math.abs(route[minKey]-m)<0.00051));};
+  // Exported per-frame series must match its plan exactly: total
+  // frames, phase of every frame (so first/last phase and every
+  // segment count), i = 0..n-1, and an INTEGER tick on every
+  // frame with adjacent difference exactly 1. A missing tick, a
+  // deleted middle row, a truncated tail, an empty series or an
+  // emptied segment all fail; there is no "where stamped" escape.
+  const seriesContinuous=(s,plan)=>{
+    if(!Array.isArray(s)||!Array.isArray(plan)||!plan.length)
+      return false;
+    const total=plan.reduce((a,[,f])=>a+(isInt(f)?f:0),0);
+    if(total<=0||s.length!==total)return false;
+    let idx=0;
+    for(const[phase,frames]of plan){
+      if(!isInt(frames)||frames<=0)return false;
+      for(let j=0;j<frames;j++,idx++){
+        const r=s[idx];
+        if(!r||typeof r!=='object'||r.i!==idx||!isInt(r.tick)||
+           r.phase!==phase||typeof r.dt!=='number'||!(r.dt>0))
+          return false;
+        if(idx>0&&r.tick!==s[idx-1].tick+1)return false;
+        if('tickBefore'in r&&r.tickBefore!==r.tick-1)return false;
+      }}
+    return idx===s.length;};
+  // Series rows and segment counts must agree frame-state by
+  // frame-state (valid/blocked/noInput per phase).
+  const seriesSegmentsSyncOk=(s,segs,plan)=>{
+    if(!seriesContinuous(s,plan)||!segmentsPlanOk(segs,plan))
+      return false;
+    const counts={};
+    for(const r of s){const c=counts[r.phase]||
+        (counts[r.phase]={valid:0,blocked:0,noInput:0});
+      if(!(r.state in c))return false;c[r.state]++;}
+    return plan.every(([phase])=>{const c=counts[phase],
+      g=segs[phase];return c&&c.valid===g.valid&&
+      c.blocked===g.blocked&&c.noInput===g.noInput;});};
+  const tailFramesOf=dtMode=>dtMode==='30'?45:90;
+  const recoveryFramesOf=dtMode=>dtMode==='30'?30:60;
+  // Planned segments for a stopAccelRoute-shaped route. stop=0 /
+  // no positive final step / no stopped-between-flicks step are
+  // phases the plan never had and stay out of the plan.
+  const stopRoutePlan=r=>{
+    const plan=[['lead',10],['prefix',r.prefix]];
+    if(r.stop>0)plan.push(['stop',r.stop]);
+    const fin=(r.finalSteps||[]).filter(s=>s>0).length;
+    if(fin>0)plan.push(['final',fin]);
+    const stop2=(r.finalSteps||[]).filter(s=>s<0)
+      .reduce((a,s)=>a-s,0);
+    if(stop2>0)plan.push(['stop2',stop2]);
+    plan.push(['tail',tailFramesOf(r.dtMode)]);
+    return plan;};
+  const slowRoutePlan=r=>[['prefix',10+r.prefix],
+    ['final',r.final],['tail',tailFramesOf(r.dtMode)]];
+  const edgeRoutePlan=r=>[['lead',10],['edge',45],['blocked',30],
+    ['release',1],['escape',tailFramesOf(r.dtMode)],
+    ['recoveryRelease',1],
+    ['recovery',recoveryFramesOf(r.dtMode)],
+    ['stable',recoveryFramesOf(r.dtMode)]];
   const saveBefore=localStorage.getItem(SAVE_KEY);
   const start={x:player.x,z:player.z,h:terrainH(player.x,player.z)};
   // quest order: lantern must refuse before the climb
@@ -2202,14 +2329,16 @@ if(PARAMS.has('test')){
       const dx=player.x-px,dz=player.z-pz,l=Math.hypot(dx,dz);
       // no meaningful displacement -> no sample (null), not sd=1
       const sd=l>3*dt?(dx*-Math.sin(az)+dz*-Math.cos(az))/l:null;
-      segAdd(segs,phase,sd!==null,sd);
+      const state=sd!==null?'valid':'blocked'; // forward held throughout
+      segAdd(segs,phase,state,sd);
       if(sd!==null&&phase!=='prefix'&&sd<0)revSteps++;
       computeCamera(terrainH(player.x,player.z),dt);
       if(series)series.push({i:frame,phase,dt:+dt.toFixed(4),
-        tick:camTick,
+        tick:camTick,input:'forward',state,valid:state==='valid',
         yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(1),
         azDeg:+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(1),
         lagDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(1),
+        azimuthDiffDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(1),
         screenDot:sd===null?null:+sd.toFixed(3),
         disp:+l.toFixed(3),
         x:+player.x.toFixed(2),z:+player.z.toFixed(2)});
@@ -2243,7 +2372,8 @@ if(PARAMS.has('test')){
     const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz);
     const comb=segMin(segs,['final','tail']);
     const tailL=Math.hypot(player.x-tailX,player.z-tailZ);
-    return{prefix,final:finalSteps.length,dir,useJoy:!!useJoy,dtMode,
+    return{prefix,final:finalSteps.length,finalSteps:[...finalSteps],
+      dir,useJoy:!!useJoy,dtMode,hold:true,
       minScreenDot:comb.min,screenSamples:comb.n,revSteps,
       segments:segOut(segs),
       dot:l>1e-4?+((dx*tFx+dz*tFz)/l).toFixed(3):null,
@@ -2266,10 +2396,33 @@ if(PARAMS.has('test')){
     slowAccelRoute(45,[191,191,191],1,false,'var'),
     slowAccelRoute(90,[143,143,143,144],-1,true,'var')];
   out.slowAccelSeries=slowSeries;
-  out.camSlowAccelScreenForward=out.slowAccel.every(r=>
-    r.screenSamples>0&&r.minScreenDot!==null&&
-    r.minScreenDot>.9&&r.revSteps===0&&
-    r.tailDot!==null&&r.tailDot>.99&&r.endLagDeg<5);
+  // Integrity: exact route identities, planned segments, every
+  // expected moving segment (prefix/final/tail) independently
+  // all-valid before the summary is even read, summary in sync.
+  const SLOW_EXPECTED=[
+    {prefix:29,finalSteps:[573],dir:1,useJoy:false,dtMode:'60'},
+    {prefix:30,finalSteps:[573],dir:1,useJoy:false,dtMode:'60'},
+    {prefix:31,finalSteps:[573],dir:1,useJoy:false,dtMode:'60'},
+    {prefix:45,finalSteps:[573],dir:1,useJoy:false,dtMode:'60'},
+    {prefix:90,finalSteps:[573],dir:1,useJoy:false,dtMode:'60'},
+    {prefix:31,finalSteps:[82,82,82,82,82,82,81],dir:1,useJoy:false,dtMode:'60'},
+    {prefix:31,finalSteps:[573],dir:-1,useJoy:false,dtMode:'60'},
+    {prefix:31,finalSteps:[82,82,82,82,82,82,81],dir:-1,useJoy:true,dtMode:'60'},
+    {prefix:31,finalSteps:[573],dir:1,useJoy:true,dtMode:'30'},
+    {prefix:45,finalSteps:[191,191,191],dir:1,useJoy:false,dtMode:'var'},
+    {prefix:90,finalSteps:[143,143,143,144],dir:-1,useJoy:true,dtMode:'var'}];
+  const slowRouteOk=(r,expected)=>{
+    if(!identityOk(r,expected))return false;
+    const plan=slowRoutePlan(r);
+    return segmentsPlanOk(r.segments,plan)&&
+      plan.every(([phase,frames])=>
+        segAllValid(r.segments[phase],.9,frames))&&
+      summarySyncOk(r,['final','tail'],'minScreenDot',
+        'screenSamples')&&
+      r.tailDot!==null&&r.tailDot>.99&&r.endLagDeg<5;};
+  const slowGroupOk=routes=>routesIdentityOk(routes,SLOW_EXPECTED)&&
+    routes.every((r,i)=>slowRouteOk(r,SLOW_EXPECTED[i]));
+  out.camSlowAccelScreenForward=slowGroupOk(out.slowAccel);
   // Codex P1 stop-finger secondary acceleration: slow prefix
   // 31 steps, finger STILL DOWN but stopped for N steps, then
   // one fast 573px move (or several). The old 12-tick window
@@ -2310,8 +2463,12 @@ if(PARAMS.has('test')){
         dz*-Math.cos(azBefore))/l:null;
       const td=l>1e-4?(dx*-Math.sin(player.yaw)+
         dz*-Math.cos(player.yaw))/l:null;
-      const valid=l>3*dt;
-      segAdd(segs,phase,valid,sd);
+      const hold=opts.hold!==false;
+      const valid=hold&&l>3*dt;
+      // no-hold control: stationary frames are noInput, never
+      // blocked; held but wedged frames are blocked, not valid.
+      const state=!hold?'noInput':valid?'valid':'blocked';
+      segAdd(segs,phase,state,sd);
       if(valid&&phase!=='prefix'&&phase!=='lead'&&sd<0)revSteps++;
       const cam=computeCamera(terrainH(player.x,player.z),dt);
       const py3=terrainH(player.x,player.z);
@@ -2321,12 +2478,13 @@ if(PARAMS.has('test')){
       if(phase==='prefix'&&frame===13)
         azStep4=+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(2);
       if(series)series.push({i:frame,phase,dt:+dt.toFixed(4),
-        tick:camTick,tickBefore,
+        tick:camTick,tickBefore,input:hold?'forward':'none',state,
         eventGap:lastEventTick===null?null:camTick-lastEventTick,
         yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(2),
         azBefore:+(wrapAngle(azBefore)*180/Math.PI).toFixed(2),
         azAfter:+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(2),
         lagDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(2),
+        azimuthDiffDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(2),
         intent:pendingTurn,
         intentYawDeg:+(wrapAngle(pendingTurnYaw)*180/Math.PI).toFixed(2),
         chase:moveBasisChase,
@@ -2393,8 +2551,9 @@ if(PARAMS.has('test')){
     // fully blocked and the no-hold control never moves.
     const comb=segMin(segs,['stop','final','stop2','tail']);
     const tailL=Math.hypot(player.x-tailX,player.z-tailZ);
-    return{stop,final:finalSteps.filter(s=>s>0).length,dir,
-      useJoy:!!useJoy,dtMode,
+    return{stop,final:finalSteps.filter(s=>s>0).length,
+      finalSteps:[...finalSteps],dir,
+      useJoy:!!useJoy,dtMode,hold:opts.hold!==false,
       prefix,prefixPx:+prefixPx.toFixed(2),
       minScreenDot:comb.min,screenSamples:comb.n,revSteps,
       segments:segOut(segs),
@@ -2424,11 +2583,44 @@ if(PARAMS.has('test')){
     stopAccelRoute(29,[143,143,143,144],-1,true,'var'),
     stopAccelRoute(12,[573],1,false,'var'),
     stopAccelRoute(28,[573],-1,true,'30')];
+  // Integrity: exact identities and planned segments; EVERY
+  // expected moving segment (lead/prefix/stop/final/stop2/tail,
+  // as planned) is checked independently all-valid BEFORE the
+  // headline summary — the one-frame final of stop12 can no
+  // longer hide behind a valid tail, and blocked frames never
+  // count as passing movement. Phases the plan never had
+  // (stop=0, no stop2) are absent from the plan, not failures.
+  // The summary must then agree with the segment counts.
+  const stopRouteOk=(r,expected)=>{
+    if(!identityOk(r,expected))return false;
+    const plan=stopRoutePlan(r);
+    const scope=plan.map(([p])=>p)
+      .filter(p=>['stop','final','stop2','tail'].includes(p));
+    return segmentsPlanOk(r.segments,plan)&&
+      plan.every(([phase,frames])=>
+        segAllValid(r.segments[phase],.85,frames))&&
+      summarySyncOk(r,scope,'minScreenDot','screenSamples')&&
+      r.tailDot!==null&&r.tailDot>.99&&r.endLagDeg<5;};
+  const stopGroupOk=(routes,expected)=>
+    routesIdentityOk(routes,expected)&&
+    routes.every((r,i)=>stopRouteOk(r,expected[i]));
+  const STOP_EXPECTED=[0,10,11,12,13,20,28,29,30,31].map(stop=>
+    ({stop,finalSteps:[573],dir:1,useJoy:false,dtMode:'60',
+      prefix:31,hold:true}));
+  const STOP_VARIANT_EXPECTED=[
+    {stop:12,finalSteps:[573],dir:-1,useJoy:false,dtMode:'60',prefix:31,hold:true},
+    {stop:13,finalSteps:[573],dir:-1,useJoy:true,dtMode:'60',prefix:31,hold:true},
+    {stop:20,finalSteps:[82,82,82,82,82,82,81],dir:1,useJoy:false,dtMode:'60',prefix:31,hold:true},
+    {stop:29,finalSteps:[82,82,82,82,82,82,81],dir:-1,useJoy:true,dtMode:'60',prefix:31,hold:true},
+    {stop:12,finalSteps:[573],dir:1,useJoy:true,dtMode:'30',prefix:31,hold:true},
+    {stop:13,finalSteps:[573],dir:-1,useJoy:false,dtMode:'30',prefix:31,hold:true},
+    {stop:20,finalSteps:[191,191,191],dir:1,useJoy:false,dtMode:'var',prefix:31,hold:true},
+    {stop:29,finalSteps:[143,143,143,144],dir:-1,useJoy:true,dtMode:'var',prefix:31,hold:true},
+    {stop:12,finalSteps:[573],dir:1,useJoy:false,dtMode:'var',prefix:31,hold:true},
+    {stop:28,finalSteps:[573],dir:-1,useJoy:true,dtMode:'30',prefix:31,hold:true}];
   out.camStopAccelScreenForward=
-    [...out.stopAccel,...out.stopAccelVariants].every(r=>
-      r.screenSamples>0&&r.minScreenDot!==null&&
-      r.minScreenDot>.85&&r.revSteps===0&&
-      r.tailDot!==null&&r.tailDot>.99&&r.endLagDeg<5);
+    stopGroupOk(out.stopAccel,STOP_EXPECTED)&&
+    stopGroupOk(out.stopAccelVariants,STOP_VARIANT_EXPECTED);
   // multiple flicks: stop, flick, stop again, flick again
   // (negative final step = stopped steps between flicks), plus
   // a long sustained fast segment whose prior window fills with
@@ -2437,11 +2629,13 @@ if(PARAMS.has('test')){
     stopAccelRoute(12,[286,-12,287],1,false,'60',null,{events:true}),
     stopAccelRoute(20,[286,-20,287],-1,true,'var'),
     stopAccelRoute(12,Array(20).fill(82),1,false,'60')];
-  out.camStopAccelMultiOk=out.stopAccelMulti.every(r=>
-    r.screenSamples>0&&r.minScreenDot!==null&&
-    r.minScreenDot>.85&&r.revSteps===0&&
-    r.tailDot!==null&&r.tailDot>.99&&
-    r.endLagDeg<5&&r.pendingAfterFinal);
+  const STOP_MULTI_EXPECTED=[
+    {stop:12,finalSteps:[286,-12,287],dir:1,useJoy:false,dtMode:'60',prefix:31,hold:true},
+    {stop:20,finalSteps:[286,-20,287],dir:-1,useJoy:true,dtMode:'var',prefix:31,hold:true},
+    {stop:12,finalSteps:Array(20).fill(82),dir:1,useJoy:false,dtMode:'60',prefix:31,hold:true}];
+  out.camStopAccelMultiOk=
+    stopGroupOk(out.stopAccelMulti,STOP_MULTI_EXPECTED)&&
+    out.stopAccelMulti.every(r=>r.pendingAfterFinal);
   // uniform-speed controls: steady 5deg/step (16.79px/step)
   // in the open and hugging the tent at (7.9,6); a steady drag
   // is not a sudden acceleration, the walk must never reverse
@@ -2462,33 +2656,45 @@ if(PARAMS.has('test')){
        hold:false,events:true})];
   out.steadyTentSeries=steadyTentSeries;
   out.steadyTent30Series=steadyTent30Series;
-  // Segment-honest steady assertions (Codex P2): the open route
-  // has valid tail samples and a real minimum; the tent-side
-  // routes wedge against the tent, so their tail segment is
-  // fully blocked — valid 0, minScreenDot null, headline null —
-  // and what must hold there is the PREFIX segment (the steady
-  // drag itself): valid samples exist, none reverse. The
-  // no-hold control never moves: every segment null. The old
-  // assertion read minScreenDot=2 (empty-sample sentinel) > 0
-  // and passed vacuously on exactly those three routes.
-  const segOk=(s,min)=>!!s&&s.valid>0&&s.minMoveDot!==null&&
-    s.minMoveDot>min&&s.revSteps===0;
-  const segBlocked=s=>!!s&&s.valid===0&&s.blocked===s.frames&&
-    s.minMoveDot===null;
-  out.camSteadyDragOk=
-    out.steadyDrag.every(r=>r.accelEvents===0)&&
-    segOk(out.steadyDrag[0].segments.tail,0)&&
-    out.steadyDrag[0].minScreenDot!==null&&
-    out.steadyDrag[0].minScreenDot>0&&
-    [1,2].every(i=>segOk(out.steadyDrag[i].segments.prefix,0)&&
-      segBlocked(out.steadyDrag[i].segments.tail)&&
-      out.steadyDrag[i].minScreenDot===null&&
-      out.steadyDrag[i].screenSamples===0)&&
-    Object.values(out.steadyDrag[3].segments).every(segBlocked)&&
-    out.steadyDrag[3].minScreenDot===null&&
-    out.steadyDrag[3].screenSamples===0&&
-    out.steadyDrag[1].azStep4<-15&&out.steadyDrag[1].azStep4>-27&&
-    out.steadyDrag[3].azStep4<-15&&out.steadyDrag[3].azStep4>-27;
+  // Segment-honest steady assertions (Codex P2): exact route
+  // identities and planned segments first (empty segments or an
+  // empty route list fail), then per route: the open route is
+  // all-valid; the tent-side routes wedge, so their tail is
+  // fully blocked with the planned frame count — valid 0,
+  // minScreenDot null, headline null — and what must hold there
+  // is the PREFIX segment (the steady drag itself): valid
+  // samples exist, none reverse. The no-hold control is
+  // stationary by plan: every segment is noInput, NOT blocked.
+  // The summary must agree with the segment counts throughout.
+  const STEADY_EXPECTED=[
+    {stop:0,finalSteps:[],dir:1,useJoy:false,dtMode:'60',prefix:45,hold:true},
+    {stop:0,finalSteps:[],dir:-1,useJoy:false,dtMode:'60',prefix:45,hold:true},
+    {stop:0,finalSteps:[],dir:-1,useJoy:true,dtMode:'30',prefix:45,hold:true},
+    {stop:0,finalSteps:[],dir:-1,useJoy:false,dtMode:'60',prefix:45,hold:false}];
+  const steadyRouteOk=(r,expected)=>{
+    if(!identityOk(r,expected)||r.accelEvents!==0)return false;
+    const plan=stopRoutePlan(r); // lead/prefix/tail; no stop/final planned
+    if(!segmentsPlanOk(r.segments,plan))return false;
+    const framesOf=p=>plan.find(([q])=>q===p)[1];
+    const scope=plan.map(([p])=>p)
+      .filter(p=>['stop','final','stop2','tail'].includes(p));
+    if(!summarySyncOk(r,scope,'minScreenDot','screenSamples'))
+      return false;
+    if(!expected.hold) // stationary control, single-listed noInput
+      return plan.every(([phase,frames])=>
+        segNoInput(r.segments[phase],frames))&&
+        r.azStep4<-15&&r.azStep4>-27;
+    if(expected.dir>0) // open route: every frame valid movement
+      return plan.every(([phase,frames])=>
+        segAllValid(r.segments[phase],0,frames));
+    return segOk(r.segments.lead,0,framesOf('lead'))&&
+      segOk(r.segments.prefix,0,framesOf('prefix'))&&
+      segBlocked(r.segments.tail,framesOf('tail'))&&
+      (expected.dtMode!=='60'||(r.azStep4<-15&&r.azStep4>-27));};
+  const steadyGroupOk=routes=>
+    routesIdentityOk(routes,STEADY_EXPECTED)&&
+    routes.every((r,i)=>steadyRouteOk(r,STEADY_EXPECTED[i]));
+  out.camSteadyDragOk=steadyGroupOk(out.steadyDrag);
   // Codex P2 left/right edge escape: steady-drag along the
   // tent/camel gap edge (7.9,6) until wedged (blocked segment:
   // no valid sample, minMoveDot null), then release forward and
@@ -2502,6 +2708,15 @@ if(PARAMS.has('test')){
   // input direction is the real escape; it must produce valid
   // samples again (never reverse vs the strafe direction) and
   // end clear of the tent. Keyboard + joystick, 60/30/var dt.
+  // After the escape the route recovers forward (recovery) and
+  // then stands in the open (stable, noInput) so the azimuth
+  // difference azimuth-yaw is exported at the blocked, escape,
+  // recovery and stable checkpoints for all four routes, each
+  // with its full per-frame series (Codex: the two joystick
+  // routes were missing series; recovery/stable azimuth diff
+  // was not exported at all). The two keyboard routes also
+  // capture exact frame states (escape i=120, final stable
+  // frame) for labelled left/right screenshots.
   const edgeEscapeRoute=(side,useJoy,dtMode,series)=>{
     player.x=7.9;player.z=6;player.yaw=0;
     player.pitch=.08;player.camDist=7.6;
@@ -2510,7 +2725,11 @@ if(PARAMS.has('test')){
     step(1/60);
     if(useJoy){joyVec.x=0;joyVec.y=-1;}else keys.KeyW=true;
     let mx=400,frame=0,accelEvents=0,lastCam=null;
-    const segs=segStats();
+    const segs=segStats(),shotFrames=[];
+    const recSteps=recoveryFramesOf(dtMode);
+    const totalFrames=10+45+30+1+tailFramesOf(dtMode)+1+2*recSteps;
+    const azDiffDeg=()=>+(wrapAngle(camState.azimuth-player.yaw)*
+      180/Math.PI).toFixed(2);
     const dtOf=()=>dtMode==='30'?1/30:
       dtMode==='var'?(frame%2?1/30:1/60):1/60;
     const record=(phase,ix=0,iz=1)=>{
@@ -2526,15 +2745,18 @@ if(PARAMS.has('test')){
       const md=l>1e-4&&(ix||iz)?
         (dx*(-Math.sin(azBefore)*iz+Math.cos(azBefore)*ix)+
          dz*(-Math.cos(azBefore)*iz-Math.sin(azBefore)*ix))/l:null;
-      const valid=l>3*dt&&md!==null;
-      segAdd(segs,phase,valid,md);
+      const input=!ix&&!iz?'none':iz?'forward':
+        ix<0?'strafe-left':'strafe-right';
+      const valid=input!=='none'&&l>3*dt&&md!==null;
+      const state=input==='none'?'noInput':valid?'valid':'blocked';
+      segAdd(segs,phase,state,md);
       lastCam=computeCamera(terrainH(player.x,player.z),dt);
       if(series)series.push({i:frame,phase,dt:+dt.toFixed(4),
-        tick:camTick,
+        tick:camTick,input,state,
         yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(2),
         azBefore:+(wrapAngle(azBefore)*180/Math.PI).toFixed(2),
         azAfter:+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(2),
-        lagDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(2),
+        lagDeg:azDiffDeg(),azimuthDiffDeg:azDiffDeg(),
         intent:pendingTurn,chase:moveBasisChase,
         screenDot:sd===null?null:+sd.toFixed(3),
         targetDot:td===null?null:+td.toFixed(3),
@@ -2542,6 +2764,25 @@ if(PARAMS.has('test')){
         dx:+dx.toFixed(3),dz:+dz.toFixed(3),disp:+l.toFixed(3),
         x:+player.x.toFixed(2),z:+player.z.toFixed(2),
         distTent:+Math.hypot(player.x-11,player.z-6).toFixed(2)});
+      // Exact frame state for the labelled mirror screenshots:
+      // keyboard routes only, mid-escape and final stable frame.
+      if(!useJoy&&dtMode==='60'&&
+         (frame===120||frame===totalFrames-1))
+        shotFrames.push({label:(side<0?'left':'right')+'-'+phase,
+          side,phase,i:frame,tick:camTick,input,state,
+          azimuthDiffDeg:azDiffDeg(),
+          yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(2),
+          azDeg:+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(2),
+          x:+player.x.toFixed(2),z:+player.z.toFixed(2),
+          distTent:+Math.hypot(player.x-11,player.z-6).toFixed(2),
+          stateSnapshot:{x:player.x,z:player.z,yaw:player.yaw,
+            face:player.face,pitch:player.pitch,
+            camDist:player.camDist,speed:player.speed,bob:player.bob,
+            lit,climbed,interacted,cam:lastCam.slice(),
+            azimuth:camState.azimuth,elevation:camState.elevation,
+            radius:camState.radius,off:camState.off,
+            targetOff:camState.targetOff,frac:camState.frac,
+            lift:camState.lift}});
       frame++;};
     const move=(clientDx,phase)=>{
       mx+=clientDx;
@@ -2556,6 +2797,7 @@ if(PARAMS.has('test')){
     for(let i=0;i<45;i++){move(steadyPx,'edge');record('edge');}
     for(let i=0;i<30;i++)record('blocked');
     const distBlocked=Math.hypot(player.x-11,player.z-6);
+    const blockedAzimuthDiffDeg=azDiffDeg();
     dispatchEvent(new PointerEvent('pointerup',
       {pointerId:97,pointerType:useJoy?'touch':'mouse',
        clientX:mx,clientY:300,bubbles:true}));
@@ -2566,11 +2808,27 @@ if(PARAMS.has('test')){
     record('release',0,0);
     const strafeKey=side<0?'KeyA':'KeyD';
     if(useJoy){joyVec.x=side;joyVec.y=0;}else keys[strafeKey]=true;
-    const tailSteps=dtMode==='30'?45:90;
+    const tailSteps=tailFramesOf(dtMode);
     for(let i=0;i<tailSteps;i++)record('escape',side,0);
+    const escapeEnd=[+player.x.toFixed(2),+player.z.toFixed(2)];
+    const distEscapeEnd=+Math.hypot(player.x-11,player.z-6).toFixed(2);
+    const escapeAzimuthDiffDeg=azDiffDeg();
+    // release the strafe, one idle frame, then recover FORWARD
+    // in the open and stand stable: azimuth-yaw must settle.
     if(useJoy){joyVec.x=joyVec.y=0;}
     else{keys[strafeKey]=false;
       dispatchEvent(new KeyboardEvent('keyup',{code:strafeKey}));}
+    record('recoveryRelease',0,0);
+    if(useJoy){joyVec.x=0;joyVec.y=-1;}else keys.KeyW=true;
+    for(let i=0;i<recSteps;i++)record('recovery');
+    const recoveryEnd=[+player.x.toFixed(2),+player.z.toFixed(2)];
+    const recoveryAzimuthDiffDeg=azDiffDeg();
+    if(useJoy){joyVec.x=joyVec.y=0;}
+    else{keys.KeyW=false;
+      dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW'}));}
+    const stableStartAzimuthDiffDeg=azDiffDeg();
+    for(let i=0;i<recSteps;i++)record('stable',0,0);
+    const stableAzimuthDiffDeg=azDiffDeg();
     step(1/60);
     const comb=segMin(segs,['escape']);
     const seg=segOut(segs);
@@ -2579,33 +2837,253 @@ if(PARAMS.has('test')){
       revSteps:seg.escape.revSteps,
       accelEvents,
       distBlocked:+distBlocked.toFixed(2),
+      blockedAzimuthDiffDeg,
+      escapeEnd,distEscapeEnd,escapeAzimuthDiffDeg,
+      recoveryEnd,recoveryAzimuthDiffDeg,
+      stableStartAzimuthDiffDeg,stableAzimuthDiffDeg,
       distEnd:+Math.hypot(player.x-11,player.z-6).toFixed(2),
       end:[+player.x.toFixed(2),+player.z.toFixed(2)],
       yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(1),
       endLagDeg:+(Math.abs(wrapAngle(camState.azimuth-player.yaw))*
         180/Math.PI).toFixed(1),
+      shotFrames,
       camInside:lastCam?camInsideCollider(lastCam):null};};
-  const edgeSeriesL=[],edgeSeriesR=[];
+  const edgeSeriesL=[],edgeSeriesR=[],edgeSeriesJoyL30=[],
+    edgeSeriesJoyRVar=[];
   out.edgeEscape=[
     edgeEscapeRoute(-1,false,'60',edgeSeriesL),
     edgeEscapeRoute(1,false,'60',edgeSeriesR),
-    edgeEscapeRoute(-1,true,'30'),
-    edgeEscapeRoute(1,true,'var')];
+    edgeEscapeRoute(-1,true,'30',edgeSeriesJoyL30),
+    edgeEscapeRoute(1,true,'var',edgeSeriesJoyRVar)];
   out.edgeEscapeSeriesL=edgeSeriesL;
   out.edgeEscapeSeriesR=edgeSeriesR;
-  out.camEdgeEscapeOk=out.edgeEscape.every(r=>
-    segOk(r.segments.edge,0)&&segBlocked(r.segments.blocked)&&
-    segBlocked(r.segments.release)&&
-    r.moveSamples>=20&&r.minMoveDot!==null&&
-    r.minMoveDot>0&&r.revSteps===0&&r.accelEvents===0&&
-    r.distEnd>r.distBlocked+1.5&&r.distEnd>4&&
-    r.camInside===false);
-  // Every exported per-frame series is consecutive frames
-  // (index and tick +1 each row, no gaps) for the JSON evidence.
-  out.camSeriesContinuous=[
-    out.slowAccelSeries,out.stopAccelSeries,out.steadyTentSeries,
-    out.steadyTent30Series,out.edgeEscapeSeriesL,
-    out.edgeEscapeSeriesR].every(seriesContinuous);
+  out.edgeEscapeSeriesJoyL30=edgeSeriesJoyL30;
+  out.edgeEscapeSeriesJoyRVar=edgeSeriesJoyRVar;
+  // Integrity: first the four route identities (side x input x
+  // dtMode, exactly once each — a missing left/right, joystick
+  // or frame-rate route, or a duplicate substituting for one,
+  // fails), then each route's planned segments with exact frame
+  // counts, then segment states: blocked is 30 real held frames,
+  // release/recoveryRelease/stable are noInput (stationary by
+  // plan, single-listed, never blocked), escape/recovery are
+  // real movement, and the summary agrees with the segments.
+  const EDGE_EXPECTED=[
+    {side:-1,useJoy:false,dtMode:'60'},
+    {side:1,useJoy:false,dtMode:'60'},
+    {side:-1,useJoy:true,dtMode:'30'},
+    {side:1,useJoy:true,dtMode:'var'}];
+  const edgeRouteOk=(r,expected)=>{
+    if(!identityOk(r,expected)||r.accelEvents!==0)return false;
+    const plan=edgeRoutePlan(r);
+    if(!segmentsPlanOk(r.segments,plan))return false;
+    const f=p=>plan.find(([q])=>q===p)[1];
+    return segOk(r.segments.lead,0,f('lead'))&&
+      segOk(r.segments.edge,0,f('edge'))&&
+      segBlocked(r.segments.blocked,f('blocked'))&&
+      segNoInput(r.segments.release,f('release'))&&
+      segOk(r.segments.escape,0,f('escape'))&&
+      segNoInput(r.segments.recoveryRelease,f('recoveryRelease'))&&
+      segOk(r.segments.recovery,0,f('recovery'))&&
+      segNoInput(r.segments.stable,f('stable'))&&
+      summarySyncOk(r,['escape'],'minMoveDot','moveSamples')&&
+      r.moveSamples>=20&&
+      r.distEscapeEnd>r.distBlocked+1.5&&r.distEscapeEnd>4&&
+      [r.blockedAzimuthDiffDeg,r.escapeAzimuthDiffDeg,
+       r.recoveryAzimuthDiffDeg,r.stableStartAzimuthDiffDeg,
+       r.stableAzimuthDiffDeg]
+        .every(v=>typeof v==='number'&&isFinite(v))&&
+      // stable = azimuth diff no longer drifting while standing
+      // in the open (left keyboard route settles at 20.05deg:
+      // a 0.35rad obstacle-avoidance offset, neutral boom still
+      // crossing the camel — exported, not asserted away)
+      Math.abs(r.stableAzimuthDiffDeg-
+        r.stableStartAzimuthDiffDeg)<0.01&&
+      Math.abs(r.stableAzimuthDiffDeg)<
+        Math.abs(r.blockedAzimuthDiffDeg)&&
+      r.camInside===false;};
+  const edgeGroupOk=routes=>
+    routesIdentityOk(routes,EDGE_EXPECTED)&&
+    routes.every((r,i)=>edgeRouteOk(r,EDGE_EXPECTED[i]));
+  out.camEdgeEscapeOk=edgeGroupOk(out.edgeEscape);
+  out.camEdgeRecoveryStableOk=
+    routesIdentityOk(out.edgeEscape,EDGE_EXPECTED)&&
+    out.edgeEscape.every(r=>{
+      const plan=edgeRoutePlan(r),f=p=>plan.find(([q])=>q===p)[1];
+      return segmentsPlanOk(r.segments,plan)&&
+        segOk(r.segments.recovery,0,f('recovery'))&&
+        segNoInput(r.segments.stable,f('stable'))&&
+        typeof r.recoveryAzimuthDiffDeg==='number'&&
+        isFinite(r.recoveryAzimuthDiffDeg)&&
+        typeof r.stableAzimuthDiffDeg==='number'&&
+        isFinite(r.stableAzimuthDiffDeg)&&
+        Math.abs(r.stableAzimuthDiffDeg-
+          r.stableStartAzimuthDiffDeg)<0.01;});
+  // Every exported per-frame series matches its plan exactly
+  // (total, phase counts, first/last phase, integer tick +1 per
+  // frame) and agrees with its route's segment counts. The six
+  // original series keep passing; the two joystick edge series
+  // are now exported and checked the same way (eight total).
+  const SERIES_PLANS={
+    slowAccelSeries:slowRoutePlan(out.slowAccel[2]),
+    stopAccelSeries:stopRoutePlan(
+      out.stopAccel.find(r=>r.stop===12)),
+    steadyTentSeries:stopRoutePlan(out.steadyDrag[1]),
+    steadyTent30Series:stopRoutePlan(out.steadyDrag[2]),
+    edgeEscapeSeriesL:edgeRoutePlan(out.edgeEscape[0]),
+    edgeEscapeSeriesR:edgeRoutePlan(out.edgeEscape[1]),
+    edgeEscapeSeriesJoyL30:edgeRoutePlan(out.edgeEscape[2]),
+    edgeEscapeSeriesJoyRVar:edgeRoutePlan(out.edgeEscape[3])};
+  const SERIES_SEGMENTS={
+    slowAccelSeries:out.slowAccel[2].segments,
+    stopAccelSeries:out.stopAccel.find(r=>r.stop===12).segments,
+    steadyTentSeries:out.steadyDrag[1].segments,
+    steadyTent30Series:out.steadyDrag[2].segments,
+    edgeEscapeSeriesL:out.edgeEscape[0].segments,
+    edgeEscapeSeriesR:out.edgeEscape[1].segments,
+    edgeEscapeSeriesJoyL30:out.edgeEscape[2].segments,
+    edgeEscapeSeriesJoyRVar:out.edgeEscape[3].segments};
+  out.seriesPlans=SERIES_PLANS;
+  out.camSeriesContinuous=Object.keys(SERIES_PLANS).every(name=>
+    seriesContinuous(out[name],SERIES_PLANS[name])&&
+    seriesSegmentsSyncOk(out[name],SERIES_SEGMENTS[name],
+      SERIES_PLANS[name]));
+  out.camSegmentPlanIntegrityOk=
+    slowGroupOk(out.slowAccel)&&
+    stopGroupOk(out.stopAccel,STOP_EXPECTED)&&
+    stopGroupOk(out.stopAccelVariants,STOP_VARIANT_EXPECTED)&&
+    stopGroupOk(out.stopAccelMulti,STOP_MULTI_EXPECTED)&&
+    steadyGroupOk(out.steadyDrag)&&edgeGroupOk(out.edgeEscape);
+  // Negative examples (Codex P2): each mutation below MUST fail
+  // the same validators the real routes pass, and the positive
+  // controls MUST pass. Exported so the evidence JSON carries
+  // the counterexamples, not just the claim.
+  const clone=v=>JSON.parse(JSON.stringify(v));
+  const neg=(name,actual)=>({name,expected:false,actual:!!actual});
+  const pos=(name,actual)=>({name,expected:true,actual:!!actual});
+  const stop12Idx=out.stopAccel.findIndex(r=>r.stop===12);
+  out.negativeExamples=[
+    neg('steadySegmentsEmpty',(()=>{const r=clone(out.steadyDrag);
+      r[1].segments={};return steadyGroupOk(r);})()),
+    neg('steadyRoutesEmpty',steadyGroupOk([])),
+    neg('edgeRoutesEmpty',edgeGroupOk([])),
+    neg('segBlockedZeroFrames',segBlocked(
+      {frames:0,valid:0,blocked:0,noInput:0,revSteps:0,
+       minMoveDot:null},0)),
+    neg('segBlockedZeroOfThirty',segBlocked(
+      {frames:0,valid:0,blocked:0,noInput:0,revSteps:0,
+       minMoveDot:null},30)),
+    neg('edgeMissingLeft',edgeGroupOk(clone(out.edgeEscape).slice(1))),
+    neg('edgeDuplicateRightForLeft',(()=>{const r=clone(out.edgeEscape);
+      r[0]=clone(r[1]);return edgeGroupOk(r);})()),
+    neg('edgeMissingJoy30DuplicateVar',(()=>{const r=clone(out.edgeEscape);
+      r[2]=clone(r[3]);return edgeGroupOk(r);})()),
+    neg('edgeSegmentMissing',(()=>{const r=clone(out.edgeEscape);
+      delete r[0].segments.blocked;return edgeGroupOk(r);})()),
+    neg('edgeSegmentFramesShort',(()=>{const r=clone(out.edgeEscape);
+      r[0].segments.escape.frames--;r[0].segments.escape.blocked--;
+      return edgeGroupOk(r);})()),
+    neg('edgeSummaryMismatch',(()=>{const r=clone(out.edgeEscape);
+      r[0].moveSamples++;return edgeGroupOk(r);})()),
+    neg('edgeStableAzimuthDiffMissing',(()=>{const r=clone(out.edgeEscape);
+      r[1].stableAzimuthDiffDeg=null;return edgeGroupOk(r);})()),
+    neg('edgeRecoverySegmentMissing',(()=>{const r=clone(out.edgeEscape);
+      delete r[3].segments.recovery;return edgeGroupOk(r);})()),
+    neg('steadyNoHoldCountedBlocked',(()=>{const r=clone(out.steadyDrag);
+      const t=r[3].segments.tail;t.blocked=t.frames;t.noInput=0;
+      return steadyGroupOk(r);})()),
+    neg('steadyTailBlockedZeroFrames',(()=>{const r=clone(out.steadyDrag);
+      r[1].segments.tail={frames:0,valid:0,blocked:0,noInput:0,
+        revSteps:0,minMoveDot:null};return steadyGroupOk(r);})()),
+    // stop12: the one final frame loses its only valid sample;
+    // summary is adjusted to match, so only the independent
+    // per-segment check can (and must) fail it.
+    neg('stop12FinalNoValidSummaryAdjusted',(()=>{
+      const r=clone(out.stopAccel),route=r[stop12Idx];
+      route.segments.final={frames:1,valid:0,blocked:1,noInput:0,
+        revSteps:0,minMoveDot:null};
+      route.screenSamples--;return stopGroupOk(r,STOP_EXPECTED);})()),
+    neg('stop12FinalSegmentMissing',(()=>{const r=clone(out.stopAccel);
+      delete r[stop12Idx].segments.final;
+      return stopGroupOk(r,STOP_EXPECTED);})()),
+    neg('stop12TailNoValidSummaryAdjusted',(()=>{
+      const r=clone(out.stopAccel),route=r[stop12Idx];
+      route.screenSamples-=route.segments.tail.valid;
+      route.segments.tail={frames:90,valid:0,blocked:90,noInput:0,
+        revSteps:0,minMoveDot:null};
+      return stopGroupOk(r,STOP_EXPECTED);})()),
+    neg('stopSummaryMismatch',(()=>{const r=clone(out.stopAccel);
+      r[stop12Idx].screenSamples++;
+      return stopGroupOk(r,STOP_EXPECTED);})()),
+    neg('slowFinalNoValidSummaryAdjusted',(()=>{
+      const r=clone(out.slowAccel),route=r[2];
+      route.segments.final={frames:1,valid:0,blocked:1,noInput:0,
+        revSteps:0,minMoveDot:null};
+      route.screenSamples--;return slowGroupOk(r);})()),
+    // series: tick 3 / missing / 10 on i 0/1/2 must not pass
+    neg('seriesTickMissingAndJump',seriesContinuous(
+      [{i:0,phase:'prefix',dt:1/60,tick:3},
+       {i:1,phase:'prefix',dt:1/60},
+       {i:2,phase:'prefix',dt:1/60,tick:10}],[['prefix',3]])),
+    neg('seriesDeleteMiddleRow',(()=>{const s=clone(out.slowAccelSeries);
+      s.splice(60,1);
+      return seriesContinuous(s,SERIES_PLANS.slowAccelSeries);})()),
+    neg('seriesDeleteMiddleTick',(()=>{const s=clone(out.stopAccelSeries);
+      delete s[60].tick;
+      return seriesContinuous(s,SERIES_PLANS.stopAccelSeries);})()),
+    neg('seriesTickJump',(()=>{const s=clone(out.edgeEscapeSeriesL);
+      s[60].tick++;
+      return seriesContinuous(s,SERIES_PLANS.edgeEscapeSeriesL);})()),
+    neg('seriesTruncateTail',(()=>{const s=clone(out.edgeEscapeSeriesR);
+      return seriesContinuous(s.slice(0,-1),
+        SERIES_PLANS.edgeEscapeSeriesR);})()),
+    neg('seriesEmpty',seriesContinuous([],
+      SERIES_PLANS.edgeEscapeSeriesJoyL30)),
+    neg('seriesEmptySegment',(()=>{const s=clone(out.stopAccelSeries)
+      .filter(r=>r.phase!=='final');
+      return seriesContinuous(s,SERIES_PLANS.stopAccelSeries);})()),
+    neg('seriesWrongFirstPhase',(()=>{const s=clone(out.steadyTentSeries);
+      s[0].phase='tail';
+      return seriesContinuous(s,SERIES_PLANS.steadyTentSeries);})()),
+    neg('seriesWrongLastPhase',(()=>{const s=clone(out.edgeEscapeSeriesJoyRVar);
+      s[s.length-1].phase='escape';
+      return seriesContinuous(s,
+        SERIES_PLANS.edgeEscapeSeriesJoyRVar);})()),
+    neg('seriesSegmentCountMismatch',(()=>{const s=clone(out.edgeEscapeSeriesL);
+      s[120].state='blocked'; // row state no longer matches segments
+      return seriesSegmentsSyncOk(s,SERIES_SEGMENTS.edgeEscapeSeriesL,
+        SERIES_PLANS.edgeEscapeSeriesL);})())];
+  out.positiveControls=[
+    pos('slowGroupNormal',slowGroupOk(out.slowAccel)),
+    pos('stopGroupNormal',stopGroupOk(out.stopAccel,STOP_EXPECTED)),
+    pos('stopVariantsNormal',
+      stopGroupOk(out.stopAccelVariants,STOP_VARIANT_EXPECTED)),
+    pos('stopMultiNormal',
+      stopGroupOk(out.stopAccelMulti,STOP_MULTI_EXPECTED)),
+    pos('steadyGroupNormal',steadyGroupOk(out.steadyDrag)),
+    pos('edgeGroupNormal',edgeGroupOk(out.edgeEscape)),
+    ...['slowAccelSeries','stopAccelSeries','steadyTentSeries',
+      'steadyTent30Series','edgeEscapeSeriesL','edgeEscapeSeriesR']
+      .map(name=>pos('seriesNormal:'+name,
+        seriesContinuous(out[name],SERIES_PLANS[name]))),
+    pos('seriesNormal:edgeEscapeSeriesJoyL30',
+      seriesContinuous(out.edgeEscapeSeriesJoyL30,
+        SERIES_PLANS.edgeEscapeSeriesJoyL30)),
+    pos('seriesNormal:edgeEscapeSeriesJoyRVar',
+      seriesContinuous(out.edgeEscapeSeriesJoyRVar,
+        SERIES_PLANS.edgeEscapeSeriesJoyRVar))];
+  out.camAssertionNegativeExamplesOk=
+    out.negativeExamples.length>=25&&
+    out.negativeExamples.every(e=>e.actual===false)&&
+    out.positiveControls.length>=12&&
+    out.positiveControls.every(e=>e.actual===true);
+  out.assertionIntegrity={
+    steadyExpected:STEADY_EXPECTED,edgeExpected:EDGE_EXPECTED,
+    slowExpected:SLOW_EXPECTED,stopExpected:STOP_EXPECTED,
+    stopVariantExpected:STOP_VARIANT_EXPECTED,
+    stopMultiExpected:STOP_MULTI_EXPECTED,
+    seriesPlans:SERIES_PLANS,
+    negativeExampleCount:out.negativeExamples.length,
+    positiveControlCount:out.positiveControls.length};
   // P2 frame cost: average computeCamera in the narrow gap (the
   // candidate-search-heavy spot) and torso sightline there.
   applyShotPreset('narrow');
@@ -2850,6 +3328,58 @@ if(PARAMS.has('test')){
   const pre=document.createElement('pre');pre.id='testout';pre.textContent=JSON.stringify(out);
   pre.style.cssText='position:fixed;left:8px;bottom:8px;z-index:9;background:#000c;color:#9f9;padding:8px;font-size:12px;max-width:92vw;white-space:pre-wrap';
   document.body.appendChild(pre);
+  // Labelled mirror-frame evidence (?test=1&edgeshot=left-escape
+  // |right-escape|left-stable|right-stable): restore the exact
+  // frame state captured during the edge-escape route (player,
+  // camera, quest flags), freeze that camera, and stamp the
+  // frame identity on screen. Test/export branch only; the
+  // normal game never enters here.
+  const edgeShot=PARAMS.get('edgeshot');
+  if(edgeShot){
+    const shot=out.edgeEscape.flatMap(r=>r.shotFrames)
+      .find(s=>s.label===edgeShot);
+    if(shot){
+      const st=shot.stateSnapshot;
+      player.x=st.x;player.z=st.z;player.yaw=st.yaw;
+      player.face=st.face;player.pitch=st.pitch;
+      player.camDist=st.camDist;player.speed=st.speed;
+      player.bob=st.bob;
+      lit=st.lit;climbed=st.climbed;interacted=st.interacted;
+      for(const k in keys)keys[k]=false;
+      joyVec.x=joyVec.y=0;drag=null;
+      document.body.classList.remove('touch');
+      resetCameraState();
+      camState.azimuth=st.azimuth;camState.elevation=st.elevation;
+      camState.radius=st.radius;camState.off=st.off;
+      camState.targetOff=st.targetOff;camState.frac=st.frac;
+      camState.lift=st.lift;
+      window.__frozenCam=st.cam.slice();
+      window.__EDGE_SHOT=shot;
+      refreshObjective();layoutOverlays();
+      promptEl.style.display='none';toastEl.style.opacity=0;
+      pre.style.display='none';
+      const route=out.edgeEscape[shot.side<0?0:1];
+      const label=document.createElement('div');
+      label.id='edgeshot-label';
+      label.textContent=
+        `edgeEscape ${shot.side<0?'LEFT':'RIGHT'} keyboard 60fps`+
+        ` · phase=${shot.phase} · frame i=${shot.i}`+
+        ` · tick=${shot.tick} · input=${shot.input}`+
+        ` · state=${shot.state}`+
+        ` · azimuthDiff=${shot.azimuthDiffDeg}deg`+
+        ` · yaw=${shot.yawDeg}deg az=${shot.azDeg}deg`+
+        ` · pos=(${shot.x},${shot.z}) distTent=${shot.distTent}`+
+        ` · recoveryAzDiff=${route.recoveryAzimuthDiffDeg}deg`+
+        ` · stableAzDiff=${route.stableAzimuthDiffDeg}deg`;
+      label.style.cssText='position:fixed;left:12px;bottom:12px;'+
+        'z-index:10;background:#000d;color:#ffe9b0;padding:10px 12px;'+
+        'font:600 15px monospace;border:1px solid #ffd98a;'+
+        'border-radius:8px;max-width:94vw;line-height:1.5';
+      document.body.appendChild(label);
+      document.title='EDGESHOT '+edgeShot+' i='+shot.i+
+        ' tick='+shot.tick;
+    }
+  }
 }
 if(shotMode)applyShotPreset(shotMode);
 window.__game={player,terrainH,tryInteract,computeCamera,resetCameraState,camState,serializeSave,SAVE_KEY,ISOLATED,
