@@ -642,21 +642,32 @@ addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   // actual movement (computeCamera), never idle holding.
   if(drag.firstMoveTick===null||camTick-drag.lastMoveTick>30){
     drag.startYaw=player.yaw;drag.frames=0;drag.moved=0;
-    drag.cum=0;drag.hist=[];
+    drag.cum=0;drag.hist=[];drag.accelBase=null;
     drag.firstMoveTick=camTick;}
+  const eventGap=camTick-drag.lastMoveTick;
   drag.lastMoveTick=camTick;drag.movedThisFrame=true;
   drag.moved+=Math.abs((e.clientX-drag.x)*.0052);
   if(drag.moved>.5)lastBigDragAt=performance.now();
   const dyaw=-(e.clientX-drag.x)*.0052;
+  const cumBefore=drag.cum,yawBefore=player.yaw;
   player.yaw+=dyaw; player.pitch=clamp(player.pitch+(e.clientY-drag.y)*.004,.08,1.05);
   // Timestamped signed angular samples (Codex P1 slow-then-fast):
   // cum is the gesture's signed net turn, each sample stamped
   // with the delivered-frame tick and wall time, so a SECONDARY
   // acceleration can be recognised from recent displacement
   // alone, independent of how long a slow prefix ran before it.
+  // Each sample records the cumulative turn BEFORE and AFTER its
+  // own increment (cumBefore/cumAfter, yawBefore/yawAfter): the
+  // recent window must include its first sample's increment.
+  // With only the after-value, a finger stopped >=12 steps left
+  // the fast event alone in the window and recent displacement
+  // was cum-cum=0, missing the whole ~2.98 rad turn (Codex P1
+  // stop-finger); with cumBefore as the window baseline, a lone
+  // event measures against the heading before it, however long
+  // the finger was still. No window widening needed.
   drag.cum+=dyaw;
   drag.hist.push({tick:camTick,now:performance.now(),
-    cum:drag.cum,yaw:player.yaw});
+    cumBefore,cumAfter:drag.cum,yawBefore,yawAfter:player.yaw});
   while(drag.hist.length&&camTick-drag.hist[0].tick>45)drag.hist.shift();
   // Pending-turn intent: the player's target heading, kept
   // separate from any single press's movement basis. It is set
@@ -681,24 +692,67 @@ addEventListener('pointermove',e=>{if(!drag||e.pointerId!==drag.id)return;
   // 31 steps, then 573px — the movement span crossed 30 frames
   // during the slow prefix, so the span test revoked the intent
   // and the fast segment walked ~15 steps against the screen.
-  // Recent SIGNED displacement over the last 12 delivered frames
-  // identifies the acceleration itself: >0.5 rad in that window
-  // is a flick-class turn whenever it occurs (a tent-side slow
-  // drag at 20px per 4 frames only reaches ~0.31 rad/12 frames,
-  // so it still rebases). On detection the gesture clock/start
-  // heading rebase to the window start, so following samples of
-  // a multi-step fast segment keep the intent alive.
-  let recentStart=null;
-  for(const s of drag.hist)if(camTick-s.tick<=12){recentStart=s;break;}
-  const recentDisp=recentStart?drag.cum-recentStart.cum:0;
-  const secondaryAccel=Math.abs(recentDisp)>.5;
+  // Recent SIGNED displacement over the last 12 delivered frames,
+  // window baseline = cumBefore of its first sample so the first
+  // increment counts (stop-finger: a lone fast event after a
+  // >=12-step stop still measures its full ~2.98 rad), compared
+  // against the PREVIOUS 12-frame window: a uniform drag (steady
+  // 5deg/step reaches ~1.13 rad/12 frames, tent-side 20px per
+  // 4 frames ~0.42) has priorDisp ~= recentDisp and is NOT a
+  // sudden acceleration — pure steady drag keeps the span rule
+  // (press rebases onto the visible azimuth beside a tent, whose
+  // step-4 azimuth must keep tracking ~-20.95deg, not park).
+  // Sudden = recent >0.5 rad and more than twice the prior
+  // window plus margin. Once sudden, the prior baseline latches
+  // (accelBase) so a sustained multi-step fast segment, whose
+  // prior window fills with fast samples, keeps the intent; the
+  // latch clears when recent displacement falls back under the
+  // threshold. On detection the gesture clock/start heading
+  // rebase to the window start (yawBefore of its first sample),
+  // so following samples keep the intent alive.
+  let recentStart=null,priorStart=null;
+  for(const s of drag.hist){
+    if(camTick-s.tick<=12){recentStart=s;break;}
+    if(camTick-s.tick<=24&&!priorStart)priorStart=s;}
+  const recentDisp=recentStart?drag.cum-recentStart.cumBefore:0;
+  const priorDisp=(recentStart&&priorStart)?
+    recentStart.cumBefore-priorStart.cumBefore:0;
+  // Baseline must be observable: a young gesture's prior window
+  // is partly before the gesture started, so steady drag would
+  // look like acceleration against an empty prior window. The
+  // span rule already covers young gestures; sudden detection
+  // arms once the prior window is full (span>=24), after a
+  // stopped-finger gap, or on a single flick-class event.
+  const suddenAccel=Math.abs(recentDisp)>.5&&
+    Math.abs(recentDisp)>2*Math.abs(priorDisp)+.25&&
+    (camTick-drag.firstMoveTick>=24||eventGap>=12||
+     Math.abs(dyaw)>.5);
+  if(suddenAccel)drag.accelBase=Math.abs(priorDisp);
+  else if(Math.abs(recentDisp)<=.5)drag.accelBase=null;
+  const sustainedAccel=!suddenAccel&&drag.accelBase!==null&&
+    drag.accelBase!==undefined&&Math.abs(recentDisp)>.5&&
+    Math.abs(recentDisp)>2*drag.accelBase+.25;
+  const secondaryAccel=suddenAccel||sustainedAccel;
+  const spanBeforeRebase=camTick-drag.firstMoveTick;
   if(secondaryAccel&&camTick-drag.firstMoveTick>30){
     drag.firstMoveTick=recentStart.tick;
-    drag.startYaw=recentStart.yaw;}
+    drag.startYaw=recentStart.yawBefore;}
   if(camTick-drag.firstMoveTick>30)pendingTurn=false;
   else if(Math.abs(wrapAngle(player.yaw-drag.startYaw))>.1){
     pendingTurn=true;pendingTurnYaw=player.yaw;
     pendingTurnTick=camTick;}
+  drag.debug={tick:camTick,eventGap,
+    winFirstTick:recentStart?recentStart.tick:null,
+    winLastTick:camTick,
+    cumFirstBefore:recentStart?+recentStart.cumBefore.toFixed(3):null,
+    cumLastAfter:+drag.cum.toFixed(3),
+    recentDisp:+recentDisp.toFixed(3),
+    priorDisp:+priorDisp.toFixed(3),
+    suddenAccel,sustainedAccel,secondaryAccel,
+    accelBase:drag.accelBase===null||drag.accelBase===undefined?
+      null:+drag.accelBase.toFixed(3),
+    spanBeforeRebase,span:camTick-drag.firstMoveTick,
+    intent:pendingTurn};
   drag.x=e.clientX;drag.y=e.clientY;});
 const endDrag=e=>{if(drag&&e.pointerId===drag.id)drag=null;};
 addEventListener('pointerup',endDrag);addEventListener('pointercancel',endDrag);
@@ -899,10 +953,24 @@ function step(dt){
     // obstacle the boom cannot reach yaw: a large lag rebases
     // the heading onto the visible azimuth, as on a fresh press,
     // instead of chasing a target the boom is parked away from.
+    // A pure STEADY drag (uniform 5deg/step, no sudden accel, so
+    // no pendingTurn once its span crosses 30) still steers the
+    // held walk while the finger is down/recently moved, and a
+    // safety net resyncs once the walk direction itself has
+    // diverged >0.5 rad from the delivered screen forward (steady
+    // tent-side drag ending with the boom parked ~146deg off yaw
+    // walked reverse in the tail): chase if the boom is heading
+    // to yaw, rebase if it is parked away, else relock the basis
+    // onto the visible azimuth. Small divergences keep the
+    // locked basis, so boom recentring alone still cannot steer.
+    const lagNow=wrapAngle(camState.azimuth-player.yaw);
+    const screenOff=moveBasisOff===null?0:
+      wrapAngle(player.yaw+moveBasisOff-camState.azimuth);
     if(moveBasisOff!==null&&!moveBasisChase&&camState.ready&&
-       pendingTurn&&
-       Math.abs(wrapAngle(player.yaw-pendingTurnYaw))<.5){
-      const lagNow=wrapAngle(camState.azimuth-player.yaw);
+       ((pendingTurn&&
+         Math.abs(wrapAngle(player.yaw-pendingTurnYaw))<.5)||
+        (drag&&camTick-drag.lastMoveTick<=30)||
+        Math.abs(screenOff)>.5)){
       if(Math.abs(lagNow)>.03){
         const dist2=player.camDist||7.6,py2=terrainH(player.x,player.z);
         const cp2=Math.cos(player.pitch),sp2=Math.sin(player.pitch);
@@ -921,6 +989,8 @@ function step(dt){
           camState.off=0;camState.targetOff=0;camState.side=0;
           camState.prevYaw=player.yaw;
           moveBasisOff=0;lastBigDragAt=-1e9;pendingTurn=false;
+        }else if(Math.abs(screenOff)>.5){
+          moveBasisOff=lagNow;lastBigDragAt=-1e9;
         }
       }
     }
@@ -2150,6 +2220,188 @@ if(PARAMS.has('test')){
   out.slowAccelSeries=slowSeries;
   out.camSlowAccelScreenForward=out.slowAccel.every(r=>
     r.minScreenDot>.9&&r.revSteps===0&&r.tailDot>.99&&r.endLagDeg<5);
+  // Codex P1 stop-finger secondary acceleration: slow prefix
+  // 31 steps, finger STILL DOWN but stopped for N steps, then
+  // one fast 573px move (or several). The old 12-tick window
+  // held only the fast event itself after a >=12-step stop, so
+  // recent displacement was cum-cum=0, the ~2.98 rad turn was
+  // missed, span>30 revoked the intent and the held walk went
+  // ~15 steps against the screen (N=12/13/20/29; N=0/11/30 ok).
+  // Also: uniform-speed control (steady 5deg/step must not be
+  // classified as sudden acceleration; tent-side azimuth at
+  // step 4 must keep tracking, ~-20.95deg, not park at -4.62).
+  const stopAccelRoute=(stop,finalSteps,dir,useJoy,dtMode,series,opts={})=>{
+    const prefix=opts.prefix??31,prefixPx=opts.prefixPx??1;
+    player.x=opts.x??24;player.z=opts.z??18;
+    player.yaw=opts.yaw??0;player.pitch=opts.pitch??.12;
+    player.camDist=7.6;
+    resetCameraState();
+    for(let i=0;i<30;i++)computeCamera(terrainH(player.x,player.z),1/60);
+    step(1/60);
+    if(opts.hold!==false){
+      if(useJoy){joyVec.x=0;joyVec.y=-1;}else keys.KeyW=true;}
+    let mx=400,frame=0,minScreenDot=2,revSteps=0,lastEventTick=null,
+      accelEvents=0,pendingAfterPrefix=null,azStep4=null,
+      minTorso=1,eventRows=[];
+    const dtOf=()=>dtMode==='30'?1/30:
+      dtMode==='var'?(frame%2?1/30:1/60):1/60;
+    const record=(phase)=>{
+      const azBefore=camState.azimuth,px=player.x,pz=player.z,dt=dtOf();
+      const tickBefore=camTick;
+      step(dt);
+      const dx=player.x-px,dz=player.z-pz,l=Math.hypot(dx,dz);
+      let sd=1,td=1;
+      if(l>1e-4){sd=(dx*-Math.sin(azBefore)+dz*-Math.cos(azBefore))/l;
+        td=(dx*-Math.sin(player.yaw)+dz*-Math.cos(player.yaw))/l;
+        // only meaningful steps count: wedged/sliding against a
+        // collider the displacement is a few percent of a normal
+        // step (6.2*dt) of push-out/slide whose dot sign is
+        // meaningless (steady tent-side tail)
+        if(l>3*dt&&phase!=='prefix'&&phase!=='lead'){
+          minScreenDot=Math.min(minScreenDot,sd);
+          if(sd<0)revSteps++;}}
+      const cam=computeCamera(terrainH(player.x,player.z),dt);
+      const py3=terrainH(player.x,player.z);
+      const torso=boomClearFraction([player.x,py3+.95,player.z],cam);
+      const head=boomClearFraction([player.x,py3+1.9,player.z],cam);
+      minTorso=Math.min(minTorso,torso);
+      if(phase==='prefix'&&frame===13)
+        azStep4=+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(2);
+      if(series)series.push({i:frame,phase,dt:+dt.toFixed(4),
+        tick:camTick,tickBefore,
+        eventGap:lastEventTick===null?null:camTick-lastEventTick,
+        yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(2),
+        azBefore:+(wrapAngle(azBefore)*180/Math.PI).toFixed(2),
+        azAfter:+(wrapAngle(camState.azimuth)*180/Math.PI).toFixed(2),
+        lagDeg:+(wrapAngle(camState.azimuth-player.yaw)*180/Math.PI).toFixed(2),
+        intent:pendingTurn,
+        intentYawDeg:+(wrapAngle(pendingTurnYaw)*180/Math.PI).toFixed(2),
+        chase:moveBasisChase,
+        basisOffDeg:+((moveBasisOff||0)*180/Math.PI).toFixed(2),
+        torsoClear:+torso.toFixed(3),headClear:+head.toFixed(3),
+        screenDot:+sd.toFixed(3),targetDot:+td.toFixed(3),
+        dx:+dx.toFixed(3),dz:+dz.toFixed(3),disp:+l.toFixed(3),
+        x:+player.x.toFixed(2),z:+player.z.toFixed(2),
+        winFirstCum:drag&&drag.debug?drag.debug.cumFirstBefore:null,
+        winLastCum:drag&&drag.debug?drag.debug.cumLastAfter:null,
+        recentDisp:drag&&drag.debug?drag.debug.recentDisp:null,
+        priorDisp:drag&&drag.debug?drag.debug.priorDisp:null,
+        secondaryAccel:drag&&drag.debug?
+          drag.debug.secondaryAccel:null});
+      frame++;};
+    const move=(px,phase)=>{
+      const tickB=camTick,yawB=player.yaw;
+      mx-=dir*px;
+      dispatchEvent(new PointerEvent('pointermove',
+        {pointerId:96,pointerType:useJoy?'touch':'mouse',
+         clientX:mx,clientY:300,bubbles:true}));
+      const dbg=drag&&drag.debug?{...drag.debug}:null;
+      if(dbg&&dbg.secondaryAccel)accelEvents++;
+      eventRows.push({phase,tick:camTick,
+        eventGap:lastEventTick===null?null:camTick-lastEventTick,
+        px:+px.toFixed(2),
+        yawBeforeDeg:+(wrapAngle(yawB)*180/Math.PI).toFixed(2),
+        yawAfterDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(2),
+        intent:pendingTurn,debug:dbg,
+        winFirstCum:dbg?dbg.cumFirstBefore:null,
+        winLastCum:dbg?dbg.cumLastAfter:null});
+      lastEventTick=tickB;};
+    for(let i=0;i<10;i++)record('lead');
+    canvas.dispatchEvent(new PointerEvent('pointerdown',
+      {pointerId:96,pointerType:useJoy?'touch':'mouse',
+       clientX:mx,clientY:300,bubbles:true}));
+    for(let i=0;i<prefix;i++){move(prefixPx,'prefix');record('prefix');}
+    pendingAfterPrefix=pendingTurn;
+    for(let i=0;i<stop;i++)record('stop');
+    for(const s of finalSteps){
+      if(s<0){for(let i=0;i<-s;i++)record('stop2');continue;}
+      move(s,'final');record('final');}
+    const pendingAfterFinal=pendingTurn;
+    dispatchEvent(new PointerEvent('pointerup',
+      {pointerId:96,pointerType:useJoy?'touch':'mouse',
+       clientX:mx,clientY:300,bubbles:true}));
+    const tFx=-Math.sin(player.yaw),tFz=-Math.cos(player.yaw);
+    const x0=player.x,z0=player.z;
+    const tailSteps=dtMode==='30'?45:90;
+    let tailX=x0,tailZ=z0;
+    const tailWin=dtMode==='30'?15:30;
+    for(let i=0;i<tailSteps;i++){
+      if(i===tailSteps-tailWin){tailX=player.x;tailZ=player.z;}
+      record('tail');}
+    if(useJoy){joyVec.x=joyVec.y=0;}
+    else{keys.KeyW=false;
+      dispatchEvent(new KeyboardEvent('keyup',{code:'KeyW'}));}
+    step(1/60);
+    const dx=player.x-x0,dz=player.z-z0,l=Math.hypot(dx,dz)||1;
+    return{stop,final:finalSteps.filter(s=>s>0).length,dir,
+      useJoy:!!useJoy,dtMode,
+      prefix,prefixPx:+prefixPx.toFixed(2),
+      minScreenDot:+minScreenDot.toFixed(3),revSteps,
+      dot:+((dx*tFx+dz*tFz)/l).toFixed(3),
+      tailDot:+(((player.x-tailX)*tFx+(player.z-tailZ)*tFz)/
+        (Math.hypot(player.x-tailX,player.z-tailZ)||1)).toFixed(3),
+      yawDeg:+(wrapAngle(player.yaw)*180/Math.PI).toFixed(1),
+      endLagDeg:+(Math.abs(wrapAngle(camState.azimuth-player.yaw))*
+        180/Math.PI).toFixed(1),
+      accelEvents,pendingAfterPrefix,pendingAfterFinal,
+      azStep4,minTorso:+minTorso.toFixed(3),
+      finalEvents:eventRows.filter(e=>e.phase==='final'),
+      events:opts.events?eventRows:undefined};};
+  const stopSeries=[];
+  out.stopAccel=[0,10,11,12,13,20,28,29,30,31].map(n=>
+    stopAccelRoute(n,[573],1,false,'60',n===12?stopSeries:null,
+      n===12?{events:true}:{}));
+  out.stopAccelSeries=stopSeries;
+  out.stopAccelVariants=[
+    stopAccelRoute(12,[573],-1,false,'60'),
+    stopAccelRoute(13,[573],-1,true,'60'),
+    stopAccelRoute(20,[82,82,82,82,82,82,81],1,false,'60'),
+    stopAccelRoute(29,[82,82,82,82,82,82,81],-1,true,'60'),
+    stopAccelRoute(12,[573],1,true,'30'),
+    stopAccelRoute(13,[573],-1,false,'30'),
+    stopAccelRoute(20,[191,191,191],1,false,'var'),
+    stopAccelRoute(29,[143,143,143,144],-1,true,'var'),
+    stopAccelRoute(12,[573],1,false,'var'),
+    stopAccelRoute(28,[573],-1,true,'30')];
+  out.camStopAccelScreenForward=
+    [...out.stopAccel,...out.stopAccelVariants].every(r=>
+      r.minScreenDot>.85&&r.revSteps===0&&r.tailDot>.99&&
+      r.endLagDeg<5);
+  // multiple flicks: stop, flick, stop again, flick again
+  // (negative final step = stopped steps between flicks), plus
+  // a long sustained fast segment whose prior window fills with
+  // fast samples (accel latch must keep the intent alive)
+  out.stopAccelMulti=[
+    stopAccelRoute(12,[286,-12,287],1,false,'60',null,{events:true}),
+    stopAccelRoute(20,[286,-20,287],-1,true,'var'),
+    stopAccelRoute(12,Array(20).fill(82),1,false,'60')];
+  out.camStopAccelMultiOk=out.stopAccelMulti.every(r=>
+    r.minScreenDot>.85&&r.revSteps===0&&r.tailDot>.99&&
+    r.endLagDeg<5&&r.pendingAfterFinal);
+  // uniform-speed controls: steady 5deg/step (16.79px/step)
+  // in the open and hugging the tent at (7.9,6); a steady drag
+  // is not a sudden acceleration, the walk must never reverse
+  // against the screen, and the tent-side azimuth at step 4
+  // must keep tracking (~-20.95deg, not park near -4.62deg).
+  const steadyPx=5*Math.PI/180/.0052;
+  const steadyTentSeries=[],steadyTent30Series=[];
+  out.steadyDrag=[
+    stopAccelRoute(0,[],1,false,'60',null,
+      {prefix:45,prefixPx:steadyPx,events:true}),
+    stopAccelRoute(0,[],-1,false,'60',steadyTentSeries,
+      {prefix:45,prefixPx:steadyPx,x:7.9,z:6,yaw:0,pitch:.08,
+       events:true}),
+    stopAccelRoute(0,[],-1,true,'30',steadyTent30Series,
+      {prefix:45,prefixPx:steadyPx,x:7.9,z:6,yaw:0,pitch:.08}),
+    stopAccelRoute(0,[],-1,false,'60',null,
+      {prefix:45,prefixPx:steadyPx,x:7.9,z:6,yaw:0,pitch:.08,
+       hold:false,events:true})];
+  out.steadyTentSeries=steadyTentSeries;
+  out.steadyTent30Series=steadyTent30Series;
+  out.camSteadyDragOk=out.steadyDrag.every(r=>
+    r.revSteps===0&&r.minScreenDot>0&&r.accelEvents===0)&&
+    out.steadyDrag[1].azStep4<-15&&out.steadyDrag[1].azStep4>-27&&
+    out.steadyDrag[3].azStep4<-15&&out.steadyDrag[3].azStep4>-27;
   // P2 frame cost: average computeCamera in the narrow gap (the
   // candidate-search-heavy spot) and torso sightline there.
   applyShotPreset('narrow');
